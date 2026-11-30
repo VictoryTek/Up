@@ -14,6 +14,9 @@ use std::sync::{Arc, Mutex};
 pub struct CancelHandle {
     cancelled: Arc<AtomicBool>,
     shell_slot: Arc<Mutex<Option<Arc<tokio::sync::Mutex<PrivilegedShell>>>>>,
+    /// Aborts a running privileged command without taking the shell lock
+    /// (which `run_command` holds for the command's whole duration).
+    cancel_notify: Arc<tokio::sync::Notify>,
 }
 
 #[allow(dead_code)]
@@ -26,6 +29,7 @@ impl CancelHandle {
         if self.cancelled.swap(true, Ordering::SeqCst) {
             return; // already cancelled
         }
+        self.cancel_notify.notify_one();
         let slot = self.shell_slot.clone();
         drop(crate::runtime::runtime().spawn(async move {
             let maybe_shell = {
@@ -94,9 +98,11 @@ impl UpdateOrchestrator {
         let cancelled = Arc::new(AtomicBool::new(false));
         let shell_slot: Arc<Mutex<Option<Arc<tokio::sync::Mutex<PrivilegedShell>>>>> =
             Arc::new(Mutex::new(None));
+        let cancel_notify = Arc::new(tokio::sync::Notify::new());
         let handle = CancelHandle {
             cancelled: cancelled.clone(),
             shell_slot: shell_slot.clone(),
+            cancel_notify: cancel_notify.clone(),
         };
 
         spawn_background(move || async move {
@@ -107,7 +113,7 @@ impl UpdateOrchestrator {
                 let _ = tx.send(OrchestratorEvent::AuthStarted).await;
                 match PrivilegedShell::new().await {
                     Ok(s) => {
-                        let arc = Arc::new(tokio::sync::Mutex::new(s));
+                        let arc = Arc::new(tokio::sync::Mutex::new(s.with_cancel(cancel_notify)));
                         // Populate shell_slot so CancelHandle::cancel() can close it.
                         if let Ok(mut guard) = shell_slot.lock() {
                             *guard = Some(arc.clone());

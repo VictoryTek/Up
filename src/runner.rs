@@ -8,7 +8,8 @@ use std::process::Stdio;
 use std::sync::Arc;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
+use tokio::time::{Duration, Instant};
 
 /// Maximum number of tail lines retained in memory per stream for error
 /// context and post-process parsing.  All lines are still forwarded to the
@@ -43,6 +44,49 @@ where
     Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
 }
 
+/// Result of one guarded line read; see [`read_line_guarded`].
+#[derive(Debug, PartialEq, Eq)]
+enum ReadOutcome {
+    Line(String),
+    Eof,
+    /// No output for the whole inactivity window.
+    IdleTimeout,
+    /// The absolute wall-clock cap was reached.
+    AbsoluteTimeout,
+    /// The cancel notifier fired.
+    Cancelled,
+}
+
+/// Read one line, giving up on inactivity (`idle` since this call began, so
+/// every received line resets it), on the absolute `deadline`, or on `cancel`.
+///
+/// On any non-`Line`/`Eof` outcome a partially read line is discarded, so the
+/// caller must stop reading from `reader` afterwards.
+async fn read_line_guarded<R>(
+    reader: &mut R,
+    deadline: Instant,
+    idle: Duration,
+    cancel: &Notify,
+) -> std::io::Result<ReadOutcome>
+where
+    R: AsyncBufRead + Unpin,
+{
+    let idle_deadline = Instant::now() + idle;
+    let (until, on_timeout) = if idle_deadline < deadline {
+        (idle_deadline, ReadOutcome::IdleTimeout)
+    } else {
+        (deadline, ReadOutcome::AbsoluteTimeout)
+    };
+    tokio::select! {
+        r = read_line_lossy(reader) => Ok(match r? {
+            Some(line) => ReadOutcome::Line(line),
+            None => ReadOutcome::Eof,
+        }),
+        _ = tokio::time::sleep_until(until) => Ok(on_timeout),
+        _ = cancel.notified() => Ok(ReadOutcome::Cancelled),
+    }
+}
+
 // ── Persistent privileged shell ──────────────────────────────────────────
 
 /// A long-lived `pkexec sh` process that accepts commands on stdin.
@@ -58,11 +102,28 @@ pub struct PrivilegedShell {
     /// Prevents any subprocess from spoofing exit-code markers by guessing
     /// the fixed compile-time constant.
     session_id: String,
+    /// Fired by the cancel button; lets a running command be abandoned
+    /// without waiting for the `Mutex` that `run_command` holds.
+    cancel: Arc<Notify>,
 }
 
-/// Maximum wall-clock time a single privileged command may run.
-/// Commands that exceed this limit return an error; the shell is closed.
-const COMMAND_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3600); // 1 hour
+/// A privileged command is killed if it prints nothing for this long.
+/// Long source builds (e.g. NixOS rebuilds) keep printing, so they never hit it.
+const IDLE_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+
+/// Safety net: absolute wall-clock cap for a single privileged command.
+const ABSOLUTE_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
+
+fn format_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    if secs >= 3600 && secs % 3600 == 0 {
+        format!("{} hours", secs / 3600)
+    } else if secs >= 60 && secs % 60 == 0 {
+        format!("{} minutes", secs / 60)
+    } else {
+        format!("{secs} seconds")
+    }
+}
 
 impl PrivilegedShell {
     /// Spawn `pkexec sh` and verify that authentication succeeded.
@@ -91,6 +152,7 @@ impl PrivilegedShell {
             stdin,
             reader,
             session_id,
+            cancel: Arc::new(Notify::new()),
         };
 
         // Write a trivial command; if auth was cancelled or pkexec failed the
@@ -124,6 +186,13 @@ impl PrivilegedShell {
         }
 
         Ok(shell)
+    }
+
+    /// Use `cancel` as this shell's cancel notifier, so a holder of the
+    /// notifier can abort a running command without taking the shell lock.
+    pub fn with_cancel(mut self, cancel: Arc<Notify>) -> Self {
+        self.cancel = cancel;
+        self
     }
 
     /// Execute a command inside the elevated shell, streaming output
@@ -172,33 +241,49 @@ impl PrivilegedShell {
             .await
             .map_err(|e| format!("Failed to flush command: {e}"))?;
 
-        let result = tokio::time::timeout(COMMAND_TIMEOUT, async {
+        let deadline = Instant::now() + ABSOLUTE_TIMEOUT;
+        let cancel = self.cancel.clone();
+        let result: Result<String, String> = async {
             let mut tail: VecDeque<String> = VecDeque::with_capacity(OUTPUT_TAIL_LINES + 1);
             let mut evicted = false;
             loop {
-                let line = match read_line_lossy(&mut self.reader)
-                    .await
-                    .map_err(|e| format!("Failed to read output: {e}"))?
-                {
-                    Some(line) => line,
-                    None => {
-                        // The privileged shell can be terminated by the OS during
-                        // system activation (e.g. nixos-rebuild switch restarts
-                        // systemd services, killing the pkexec shell). If the
-                        // accumulated output contains NixOS activation markers,
-                        // treat the unexpected close as a successful completion.
-                        let tail_str = tail.into_iter().collect::<Vec<_>>().join("\n");
-                        if is_nixos_activation_success(&tail_str) {
-                            let output = if evicted {
-                                format!("...\n{tail_str}")
-                            } else {
-                                tail_str
-                            };
-                            return Ok(output);
+                let line =
+                    match read_line_guarded(&mut self.reader, deadline, IDLE_TIMEOUT, &cancel)
+                        .await
+                        .map_err(|e| format!("Failed to read output: {e}"))?
+                    {
+                        ReadOutcome::Line(line) => line,
+                        ReadOutcome::IdleTimeout => {
+                            return Err(format!(
+                                "Command timed out: no output for {}",
+                                format_duration(IDLE_TIMEOUT)
+                            ));
                         }
-                        return Err("Privileged shell closed unexpectedly".to_string());
-                    }
-                };
+                        ReadOutcome::AbsoluteTimeout => {
+                            return Err(format!(
+                                "Command timed out: exceeded the absolute limit of {}",
+                                format_duration(ABSOLUTE_TIMEOUT)
+                            ));
+                        }
+                        ReadOutcome::Cancelled => return Err("Command cancelled".to_string()),
+                        ReadOutcome::Eof => {
+                            // The privileged shell can be terminated by the OS during
+                            // system activation (e.g. nixos-rebuild switch restarts
+                            // systemd services, killing the pkexec shell). If the
+                            // accumulated output contains NixOS activation markers,
+                            // treat the unexpected close as a successful completion.
+                            let tail_str = tail.into_iter().collect::<Vec<_>>().join("\n");
+                            if is_nixos_activation_success(&tail_str) {
+                                let output = if evicted {
+                                    format!("...\n{tail_str}")
+                                } else {
+                                    tail_str
+                                };
+                                return Ok(output);
+                            }
+                            return Err("Privileged shell closed unexpectedly".to_string());
+                        }
+                    };
                 let trimmed = line.trim();
                 if let Some(rest) = trimmed.strip_prefix(&rc_prefix) {
                     if let Some(code_str) = rest.strip_suffix(rc_suffix) {
@@ -229,19 +314,26 @@ impl PrivilegedShell {
                 tail.push_back(content.clone());
                 let _ = tx.send(BackendEvent::LogLine(kind.clone(), content)).await;
             }
-        })
+        }
         .await;
 
-        match result {
-            Ok(inner) => inner,
-            Err(_elapsed) => {
-                self.close().await;
-                Err(format!(
-                    "Command timed out after {} seconds",
-                    COMMAND_TIMEOUT.as_secs()
-                ))
-            }
+        // A timeout or cancellation leaves the command running in the shell;
+        // abandon the shell so the caller is unblocked immediately.
+        if matches!(&result, Err(m) if m.starts_with("Command timed out") || m == "Command cancelled")
+        {
+            self.abort().await;
         }
+        result
+    }
+
+    /// Drop the shell without waiting for a running command to finish.
+    ///
+    /// Closes stdin and makes a best-effort kill (which may be refused, as
+    /// `pkexec` runs as root), then waits only briefly for the process.
+    async fn abort(&mut self) {
+        self.stdin.take();
+        let _ = self.child.start_kill();
+        let _ = tokio::time::timeout(Duration::from_secs(5), self.child.wait()).await;
     }
 
     /// Cleanly shut down the privileged shell.
@@ -471,8 +563,108 @@ impl CommandExecutor for CommandRunner {
 
 #[cfg(test)]
 mod tests {
-    use super::read_line_lossy;
-    use tokio::io::BufReader;
+    use super::{read_line_guarded, read_line_lossy, ReadOutcome};
+    use std::sync::Arc;
+    use std::time::Duration;
+    use tokio::io::{AsyncWriteExt, BufReader};
+    use tokio::sync::Notify;
+    use tokio::time::Instant;
+
+    /// Print a line every `every` for `total`, then keep the pipe open.
+    fn spawn_writer(every: Duration, total: Duration) -> BufReader<tokio::io::DuplexStream> {
+        let (mut w, r) = tokio::io::duplex(1024);
+        tokio::spawn(async move {
+            let start = Instant::now();
+            while start.elapsed() < total {
+                if w.write_all(b"progress\n").await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(every).await;
+            }
+            let _ = w.write_all(b"done\n").await;
+            tokio::time::sleep(Duration::from_secs(5)).await; // keep open
+        });
+        BufReader::new(r)
+    }
+
+    /// Mirrors the read loop: keep reading until something other than a line.
+    async fn drain(
+        r: &mut BufReader<tokio::io::DuplexStream>,
+        idle: Duration,
+        cap: Duration,
+        cancel: &Notify,
+    ) -> ReadOutcome {
+        let deadline = Instant::now() + cap;
+        loop {
+            match read_line_guarded(r, deadline, idle, cancel).await.unwrap() {
+                ReadOutcome::Line(l) if l == "done\n" => return ReadOutcome::Line(l),
+                ReadOutcome::Line(_) => continue,
+                other => return other,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn periodic_output_past_idle_window_does_not_time_out() {
+        // 600ms of output with a 250ms idle window: total runtime is well past
+        // the idle limit, but each line resets it.
+        let mut r = spawn_writer(Duration::from_millis(100), Duration::from_millis(600));
+        let out = drain(
+            &mut r,
+            Duration::from_millis(250),
+            Duration::from_secs(30),
+            &Notify::new(),
+        )
+        .await;
+        assert_eq!(out, ReadOutcome::Line("done\n".into()));
+    }
+
+    #[tokio::test]
+    async fn silent_command_hits_idle_timeout() {
+        let (_w, r) = tokio::io::duplex(64); // writer held open, never writes
+        let mut r = BufReader::new(r);
+        let out = drain(
+            &mut r,
+            Duration::from_millis(150),
+            Duration::from_secs(30),
+            &Notify::new(),
+        )
+        .await;
+        assert_eq!(out, ReadOutcome::IdleTimeout);
+    }
+
+    #[tokio::test]
+    async fn absolute_cap_applies_even_with_output() {
+        let mut r = spawn_writer(Duration::from_millis(50), Duration::from_secs(10));
+        let out = drain(
+            &mut r,
+            Duration::from_secs(5),
+            Duration::from_millis(300),
+            &Notify::new(),
+        )
+        .await;
+        assert_eq!(out, ReadOutcome::AbsoluteTimeout);
+    }
+
+    #[tokio::test]
+    async fn cancel_interrupts_a_running_read() {
+        let (_w, r) = tokio::io::duplex(64);
+        let mut r = BufReader::new(r);
+        let cancel = Arc::new(Notify::new());
+        let c = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            c.notify_one();
+        });
+        let out = drain(
+            &mut r,
+            Duration::from_secs(30),
+            Duration::from_secs(30),
+            &cancel,
+        )
+        .await;
+        assert_eq!(out, ReadOutcome::Cancelled);
+    }
 
     #[tokio::test]
     async fn decodes_valid_lines_keeping_newline() {
