@@ -47,7 +47,7 @@ Fast verify (also run by the Stop hook): `nix develop -c bash -c 'cargo build &&
 
 Never run these. Settings block them where possible.
 
-- `nix flake check` (run directly) — reason: slow, and it ignores untracked files, so results mid-task can mislead. Use instead: `scripts/preflight.sh`, which runs it, fails on any error, and lists untracked files
+- `nix flake check` (run directly) — reason: slow, and it ignores untracked files, so results mid-task can mislead. Use instead: `scripts/preflight.sh`, which runs it, fails on any error, and on failure lists untracked files
 - `cargo clean` — reason: wipes `target/`, forcing a full GTK4/libadwaita rebuild. Use instead: none — ask the user
 - `meson install` / `ninja -C builddir install` — reason: installs the binary, polkit policy, and systemd units into the live system. Use instead: `meson compile -C builddir`
 
