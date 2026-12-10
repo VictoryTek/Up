@@ -1,5 +1,10 @@
 {
   "effortLevel": "medium",
+  "attribution": {
+    "commit": "",
+    "pr": "",
+    "sessionUrl": false
+  },
   "permissions": {
     "allow": [
       "Bash(git status:*)",
@@ -22,28 +27,68 @@
       "Bash(grep:*)",
       "Bash(stat:*)",
       "Bash(ls:*)",
-      "Bash(cat:*)"
-    ],
-    "deny": [
+      "Bash(cat:*)",
+      "Bash(git pull:*)",
       "Bash(git add:*)",
       "Bash(git commit:*)",
-      "Bash(git push:*)",
-      "Bash(git stash:*)",
+      "Bash(git switch:*)",
+      "Bash(git worktree add:*)",
+      "Bash(git worktree list:*)",
+      "Bash(gh issue list:*)",
+      "Bash(gh issue view:*)",
+      "Bash(gh pr list:*)",
+      "Bash(gh pr view:*)",
+      "Bash(gh pr diff:*)",
+      "Bash(gh pr checks:*)",
+      "Bash(gh run list:*)",
+      "Bash(gh run view:*)",
+      "Bash(gh run watch:*)",
+      "Bash(nix develop -c cargo build:*)",
+      "Bash(nix develop -c cargo test:*)",
+      "Bash(nix develop -c cargo fmt:*)",
+      "Bash(nix develop -c cargo clippy:*)",
+      "Bash(nix develop -c bash -c 'cargo build && cargo test':*)",
+      "WebSearch",
+      "mcp__context7"
+    ],
+    "deny": [
       "Bash(git reset:*)",
       "Bash(git rebase:*)",
       "Bash(git cherry-pick:*)",
       "Bash(rm -rf:*)",
       "Bash(cargo clean:*)",
-      "Bash(nix flake check:*)"
+      "Bash(nix flake check:*)",
+      "Bash(meson install:*)",
+      "Bash(ninja install:*)",
+      "Bash(ninja -C builddir install:*)",
+      "Bash(git push --force:*)",
+      "Bash(git push -f:*)",
+      "Bash(git reset --hard:*)",
+      "Bash(git clean:*)",
+      "Bash(git branch -D:*)",
+      "Bash(gh repo delete:*)",
+      "Bash(gh pr merge --admin:*)"
     ]
   },
   "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/guard-git.sh\"",
+            "timeout": 60
+          }
+        ]
+      }
+    ],
     "Stop": [
       {
         "hooks": [
           {
             "type": "command",
-            "command": "bash \"$CLAUDE_PROJECT_DIR\"/.claude/hooks/verify.sh",
+            "command": "bash \"$CLAUDE_PROJECT_DIR/.claude/hooks/verify.sh\"",
             "timeout": 600
           }
         ]
