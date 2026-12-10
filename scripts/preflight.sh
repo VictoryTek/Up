@@ -69,14 +69,17 @@ fi
 
 echo "--- Step 8: Nix flake check ---"
 if [[ -f flake.nix ]] && command -v nix &>/dev/null; then
-    nix_output=$(nix flake check 2>&1) && echo "Nix flake check passed." || {
-        if echo "$nix_output" | grep -q "Git tree"; then
-            echo "Notice: nix flake check skipped (dirty working tree — commit changes first)."
-        else
-            echo "$nix_output" >&2
-            exit 1
+    # A dirty tree only makes Nix warn, so every failure here is real.
+    if nix flake check; then
+        echo "Nix flake check passed."
+    else
+        untracked=$(git ls-files --others --exclude-standard)
+        if [[ -n "$untracked" ]]; then
+            echo "Hint: Nix ignores untracked files. 'git add' any the build needs, then re-run:" >&2
+            echo "$untracked" >&2
         fi
-    }
+        exit 1
+    fi
 else
     echo "Notice: Nix not available or no flake.nix found, skipping nix flake check."
 fi
