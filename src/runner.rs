@@ -116,10 +116,11 @@ const ABSOLUTE_TIMEOUT: Duration = Duration::from_secs(6 * 3600);
 
 fn format_duration(d: Duration) -> String {
     let secs = d.as_secs();
-    if secs >= 3600 && secs % 3600 == 0 {
-        format!("{} hours", secs / 3600)
-    } else if secs >= 60 && secs % 60 == 0 {
-        format!("{} minutes", secs / 60)
+    let (hours, minutes) = (secs / 3600, secs / 60);
+    if hours > 0 && hours * 3600 == secs {
+        format!("{hours} hours")
+    } else if minutes > 0 && minutes * 60 == secs {
+        format!("{minutes} minutes")
     } else {
         format!("{secs} seconds")
     }
