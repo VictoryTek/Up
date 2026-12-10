@@ -31,6 +31,7 @@ Fast verify (also run by the Stop hook): `nix develop -c bash -c 'cargo build &&
 - Constraints:
   - CI: GitLab CI, Docker-based (Ubuntu 24.04 image defined in `.gitlab-ci.yml`), mirrored by GitHub Actions (`.github/workflows/ci.yml`)
   - OS requirements: Linux-only — requires GTK4 (`libgtk-4-dev`), libadwaita (`libadwaita-1-dev`), and related system libraries; will not compile on macOS or Windows
+  - Build layout constraints: single-member Cargo workspace (`members = ["."]`); bare `cargo build` is safe
   - Large disk side-effects: `cargo build --release` with `lto = true` and `strip = true` can produce large intermediate artefacts in `target/`; avoid running it repeatedly in tight loops
   - `data/io.github.up.desktop` and `data/io.github.up.metainfo.xml` are validated by `desktop-file-validate` and `appstreamcli` in CI; changes to these files must pass those checks
 
