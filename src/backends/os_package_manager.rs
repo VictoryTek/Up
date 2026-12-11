@@ -500,6 +500,19 @@ impl Backend for PacmanBackend {
 // --- Zypper ---
 pub struct ZypperBackend;
 
+/// Shell script updating `pkgs` (empty = everything).
+///
+/// zypper prints its summary before the progress lines, and the runner returns
+/// only the output tail, so a dry run's summary is reprinted after the update.
+/// LANG/LC_ALL=C keep that line parseable by `count_zypper_upgraded`.
+fn zypper_update_script(pkgs: &str) -> String {
+    let update = format!("LANG=C LC_ALL=C zypper --non-interactive update {pkgs}");
+    format!(
+        "summary=$({update} --dry-run); {update} && \
+         printf '%s\\n' \"$summary\" | sed -n '/ to upgrade/p'"
+    )
+}
+
 impl Backend for ZypperBackend {
     fn kind(&self) -> BackendKind {
         BackendKind::Zypper
@@ -523,17 +536,11 @@ impl Backend for ZypperBackend {
     ) -> Pin<Box<dyn Future<Output = UpdateResult> + Send + 'a>> {
         Box::pin(async move {
             // Single pkexec invocation so polkit only prompts once.
-            match runner
-                .run(
-                    "pkexec",
-                    &[
-                        "sh",
-                        "-c",
-                        "LANG=C LC_ALL=C zypper refresh && LANG=C LC_ALL=C zypper update -y",
-                    ],
-                )
-                .await
-            {
+            let cmd = format!(
+                "LANG=C LC_ALL=C zypper refresh && {{ {}; }}",
+                zypper_update_script("")
+            );
+            match runner.run("pkexec", &["sh", "-c", &cmd]).await {
                 Ok(output) => {
                     let count = count_zypper_upgraded(&output);
                     UpdateResult::Success {
@@ -660,11 +667,7 @@ impl Backend for ZypperBackend {
                     )));
                 }
             }
-            // LANG/LC_ALL=C keep the summary line parseable by count_zypper_upgraded.
-            let cmd = format!(
-                "LANG=C LC_ALL=C zypper --non-interactive update {}",
-                items.join(" ")
-            );
+            let cmd = zypper_update_script(&items.join(" "));
             match runner.run("pkexec", &["sh", "-c", &cmd]).await {
                 Ok(output) => UpdateResult::Success {
                     updated_count: count_zypper_upgraded(&output),
@@ -1045,6 +1048,64 @@ mod tests {
             "Expected Success {{ updated_count: 1 }}, got {:?}",
             result
         );
+    }
+
+    /// Runs the `sh -c` script against a fake `zypper` that prints its summary
+    /// before 300 progress lines, and keeps the last 100 lines like the runner.
+    struct FakeZypperShell;
+
+    impl CommandExecutor for FakeZypperShell {
+        fn run<'a>(
+            &'a self,
+            _program: &'a str,
+            args: &'a [&'a str],
+        ) -> Pin<Box<dyn Future<Output = Result<String, BackendError>> + Send + 'a>> {
+            Box::pin(async move {
+                let fake = "zypper() { case \"$*\" in *refresh*) return 0;; esac; \
+                     echo '2 packages to upgrade.'; case \"$*\" in *--dry-run*) return 0;; esac; \
+                     i=0; while [ $i -lt 300 ]; do echo progress; i=$((i+1)); done; }";
+                let script = format!("{fake}\n{}", args[2]);
+                let out = std::process::Command::new("sh")
+                    .args(["-c", &script])
+                    .output()
+                    .map_err(|e| BackendError::Spawn(e.to_string()))?;
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                let lines: Vec<&str> = stdout.lines().collect();
+                Ok(lines[lines.len().saturating_sub(100)..].join("\n"))
+            })
+        }
+
+        fn probe<'a>(
+            &'a self,
+            _program: &'a str,
+            _args: &'a [&'a str],
+            _env: &'a [(&'a str, &'a str)],
+        ) -> Pin<Box<dyn Future<Output = crate::executor::ProbeOutput> + Send + 'a>> {
+            unimplemented!("updates never probe")
+        }
+    }
+
+    #[tokio::test]
+    async fn test_zypper_count_survives_output_truncation() {
+        let items = ["htop".to_string()];
+        for result in [
+            ZypperBackend.run_update(&FakeZypperShell).await,
+            ZypperBackend
+                .run_selected_update(&items, &FakeZypperShell)
+                .await,
+        ] {
+            assert!(
+                matches!(
+                    result,
+                    UpdateResult::Success {
+                        updated_count: 2,
+                        ..
+                    }
+                ),
+                "Expected Success {{ updated_count: 2 }}, got {:?}",
+                result
+            );
+        }
     }
 
     #[tokio::test]
