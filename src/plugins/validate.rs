@@ -94,12 +94,31 @@ pub fn validate_descriptor(desc: &PluginDescriptor, is_user_path: bool) -> Resul
         validate_command(cmd, &desc.id, "estimate_size")?;
     }
 
-    // 7. Version compatibility (basic semver check)
-    if desc.metadata.min_up_version.is_empty() {
-        return Err(format!("Plugin '{}' missing min_up_version", desc.id));
+    // 7. The running Up must be at least the version the plugin asks for
+    let required = &desc.metadata.min_up_version;
+    let Some(required_parts) = parse_version(required) else {
+        return Err(format!(
+            "Plugin '{}' has a missing or malformed min_up_version '{}' (expected x.y.z)",
+            desc.id, required
+        ));
+    };
+    if parse_version(env!("CARGO_PKG_VERSION")).is_some_and(|current| current < required_parts) {
+        return Err(format!(
+            "Plugin '{}' requires Up {} or newer (this is {})",
+            desc.id,
+            required,
+            env!("CARGO_PKG_VERSION")
+        ));
     }
 
     Ok(())
+}
+
+/// Parse a strict `x.y.z` version.
+fn parse_version(version: &str) -> Option<[u64; 3]> {
+    let mut parts = version.split('.').map(|part| part.parse().ok());
+    let parsed = [parts.next()??, parts.next()??, parts.next()??];
+    parts.next().is_none().then_some(parsed)
 }
 
 /// Validate a program name — must not contain path separators or traversal.
@@ -167,4 +186,39 @@ fn validate_command(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_descriptor;
+    use crate::plugins::descriptor::PluginDescriptor;
+
+    fn requiring(version: &str) -> Result<(), String> {
+        let mut desc: PluginDescriptor =
+            yaml_serde::from_str(include_str!("../../data/backends.d/apk.yaml")).unwrap();
+        // Isolate the version rule from the descriptor's commands.
+        desc.commands.list_available = None;
+        desc.metadata.min_up_version = version.to_string();
+        validate_descriptor(&desc, false)
+    }
+
+    #[test]
+    fn accepts_plugins_this_version_satisfies() {
+        assert_eq!(requiring("2.0.0"), Ok(()));
+        assert_eq!(requiring(env!("CARGO_PKG_VERSION")), Ok(()));
+    }
+
+    #[test]
+    fn rejects_plugins_needing_a_newer_up() {
+        assert!(requiring("99.0.0")
+            .unwrap_err()
+            .contains("requires Up 99.0.0"));
+    }
+
+    #[test]
+    fn rejects_malformed_versions() {
+        for bad in ["", "abc", "2.0", "2.0.0.1", "2.x.0"] {
+            assert!(requiring(bad).is_err(), "{bad:?}");
+        }
+    }
 }
