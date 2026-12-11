@@ -1,3 +1,4 @@
+use crate::backends::names::is_valid_package_name;
 use crate::backends::{Backend, BackendError, BackendKind, UpdateResult};
 use crate::executor::CommandExecutor;
 use std::future::Future;
@@ -90,10 +91,7 @@ fn validate_flake_attr(name: &str) -> Result<String, String> {
             name.len()
         ));
     }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
+    if !is_valid_package_name(name, &[]) {
         return Err(format!("Invalid flake attribute name: {:?}", name));
     }
     Ok(name.to_string())
@@ -627,7 +625,14 @@ impl Backend for NixBackend {
                     // but configs are "vexos-nvidia", "vexos-intel", "vexos-vm").
                     if is_vexos() {
                         // VexOS path: single wrapper script handles everything internally.
-                        match run_nixos_root_script(runner, "stdbuf -oL -eL vexos-update").await {
+                        let path = format!("PATH={NIXOS_ROOT_PATH}");
+                        match runner
+                            .run(
+                                "pkexec",
+                                &["env", &path, "stdbuf", "-oL", "-eL", "vexos-update"],
+                            )
+                            .await
+                        {
                             Ok(output) => {
                                 let items = parse_nix_build_items(&output);
                                 UpdateResult::Success {
