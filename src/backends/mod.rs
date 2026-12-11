@@ -117,6 +117,12 @@ pub enum UpdateResult {
         updated_count: usize,
         updated_items: Vec<String>,
     },
+    /// The update succeeded, but `staged_count` items only take effect after a
+    /// reboot. `updated_count` covers what was applied live.
+    SuccessStagedForReboot {
+        updated_count: usize,
+        staged_count: usize,
+    },
     Error(BackendError),
     #[allow(dead_code)]
     Skipped(String),

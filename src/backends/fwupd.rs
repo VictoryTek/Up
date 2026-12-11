@@ -80,20 +80,37 @@ impl Backend for FwupdBackend {
             // fwupdmgr update contacts the fwupd daemon over D-Bus, which raises
             // a polkit dialog for authorization if needed.  No pkexec wrapper
             // is required.
-            match runner.run("fwupdmgr", &["update"]).await {
-                Ok(output) => {
-                    let count = count_fwupd_updated(&output);
-                    UpdateResult::Success {
-                        updated_count: count,
-                        updated_items: Vec::new(),
-                    }
-                }
+            let updated_count = match runner.run("fwupdmgr", &["update"]).await {
+                Ok(output) => count_fwupd_updated(&output),
                 // Exit code 2 = no updates pending; treat as clean success.
-                Err(BackendError::Exit { code: 2, .. }) => UpdateResult::Success {
-                    updated_count: 0,
+                Err(BackendError::Exit { code: 2, .. }) => 0,
+                Err(e) => return UpdateResult::Error(e),
+            };
+
+            // The text output of `update` does not report staged firmware, so
+            // ask the daemon.  A failed probe reads as "nothing staged".
+            let out = runner
+                .probe("fwupdmgr", &["get-devices", "--json"], &[])
+                .await;
+            let staged_count = if out.ok() {
+                count_fwupd_staged(&out.stdout)
+            } else {
+                warn!("fwupdmgr get-devices failed: {}", out.stderr);
+                0
+            };
+
+            if staged_count > 0 {
+                UpdateResult::SuccessStagedForReboot {
+                    // Released fwupd prints the success line for staged
+                    // installs too.
+                    updated_count: updated_count.saturating_sub(staged_count),
+                    staged_count,
+                }
+            } else {
+                UpdateResult::Success {
+                    updated_count,
                     updated_items: Vec::new(),
-                },
-                Err(e) => UpdateResult::Error(e),
+                }
             }
         })
     }
@@ -174,13 +191,39 @@ pub(crate) fn parse_fwupd_updates(json_text: &str) -> Vec<String> {
     updates
 }
 
+/// Count the devices in `fwupdmgr get-devices --json` output whose firmware is
+/// waiting for a reboot to be applied.
+fn count_fwupd_staged(json_text: &str) -> usize {
+    /// `FWUPD_UPDATE_STATE_NEEDS_REBOOT`.
+    const NEEDS_REBOOT: u64 = 4;
+
+    let value: serde_json::Value = match serde_json::from_str(json_text) {
+        Ok(v) => v,
+        Err(e) => {
+            warn!("Failed to parse fwupd JSON output: {e}");
+            return 0;
+        }
+    };
+
+    value
+        .get("Devices")
+        .and_then(|d| d.as_array())
+        .map_or(0, |devices| {
+            devices
+                .iter()
+                .filter_map(|device| device.get("UpdateState"))
+                .filter(|state| {
+                    state.as_u64() == Some(NEEDS_REBOOT) || state.as_str() == Some("needs-reboot")
+                })
+                .count()
+        })
+}
+
 /// Count the number of firmware devices that were successfully updated from
 /// the combined stdout+stderr of `fwupdmgr update`.
 ///
-/// fwupdmgr emits "Successfully installed firmware" per device update.
-/// This count is zero when all updates are staged for a reboot rather than
-/// applied live — `UpdateResult::Success { updated_count: 0 }` is still
-/// correct in that case.
+/// Released fwupdmgr emits "Successfully installed firmware" per device update,
+/// including updates staged for a reboot (see [`count_fwupd_staged`]).
 pub(crate) fn count_fwupd_updated(output: &str) -> usize {
     output
         .lines()
@@ -265,10 +308,13 @@ mod tests {
     #[test]
     fn exit_code_2_is_no_updates() {
         // Exit code 2 from run_update should produce Success { updated_count: 0 }, not an error.
-        let mock = MockExecutor::new(vec![Err(BackendError::Exit {
-            code: 2,
-            message: "No updatable devices".into(),
-        })]);
+        let mock = MockExecutor::new(vec![
+            Err(BackendError::Exit {
+                code: 2,
+                message: "No updatable devices".into(),
+            }),
+            Ok(r#"{"Devices":[]}"#.into()),
+        ]);
         let result = tokio::runtime::Runtime::new()
             .unwrap()
             .block_on(FwupdBackend.run_update(&mock));
@@ -301,7 +347,7 @@ mod tests {
         // Verify that run_update calls fwupdmgr with the "update" argument.
         // MockExecutor captures the call and returns a successful output.
         let output = "Downloading ThinkPad BIOS 1.59...\nSuccessfully installed firmware\n";
-        let mock = MockExecutor::with_output(output);
+        let mock = MockExecutor::new(vec![Ok(output.into()), Ok(r#"{"Devices":[]}"#.into())]);
         let result = FwupdBackend.run_update(&mock).await;
         assert!(
             matches!(
@@ -313,6 +359,49 @@ mod tests {
             ),
             "Expected Success {{ updated_count: 1 }}, got {:?}",
             result
+        );
+    }
+
+    #[tokio::test]
+    async fn run_update_reports_firmware_staged_for_reboot() {
+        // `UpdateState` is the integer 4 in released fwupd and the string
+        // "needs-reboot" on its main branch.
+        let devices = r#"{"Devices":[
+            {"Name":"System Firmware","UpdateState":4},
+            {"Name":"SSD","UpdateState":"needs-reboot"},
+            {"Name":"Dock","UpdateState":2},
+            {"Name":"Webcam"}
+        ]}"#;
+        let mock = MockExecutor::new(vec![Ok("Waiting…\n".into()), Ok(devices.into())]);
+        let result = FwupdBackend.run_update(&mock).await;
+        assert!(
+            matches!(
+                result,
+                UpdateResult::SuccessStagedForReboot {
+                    updated_count: 0,
+                    staged_count: 2,
+                }
+            ),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_firmware_is_not_also_counted_as_updated() {
+        // Released fwupd prints the success line for staged installs too.
+        let output = "Successfully installed firmware\n";
+        let devices = r#"{"Devices":[{"Name":"System Firmware","UpdateState":4}]}"#;
+        let mock = MockExecutor::new(vec![Ok(output.into()), Ok(devices.into())]);
+        let result = FwupdBackend.run_update(&mock).await;
+        assert!(
+            matches!(
+                result,
+                UpdateResult::SuccessStagedForReboot {
+                    updated_count: 0,
+                    staged_count: 1,
+                }
+            ),
+            "got {result:?}"
         );
     }
 

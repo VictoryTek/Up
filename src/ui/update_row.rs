@@ -472,6 +472,21 @@ impl UpdateRow {
         self.status_label.set_css_classes(&["success"]);
     }
 
+    /// Like [`set_status_success`](Self::set_status_success), for an update
+    /// that only takes full effect after a reboot.
+    pub fn set_status_staged(&self, updated: usize, staged: usize) {
+        self.set_status_success(updated);
+        let staged_msg = gettext("{} staged for reboot").replace("{}", &staged.to_string());
+        let msg = if updated == 0 {
+            staged_msg
+        } else {
+            let updated_msg = gettext("{} updated").replace("{}", &updated.to_string());
+            format!("{updated_msg}, {staged_msg}")
+        };
+        self.status_label.set_label(&msg);
+        self.status_label.set_css_classes(&["warning"]);
+    }
+
     pub fn set_status_error(&self, msg: &str, log_tail: &str) {
         self.retry_button.set_visible(true);
         self.skip_checkbox.set_sensitive(true);
