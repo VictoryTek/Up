@@ -1,7 +1,7 @@
 use crate::backends::{Backend, BackendKind, UpdateResult};
 use crate::progress::ProgressTracker;
 use crate::runner::{BackendEvent, CommandRunner, PrivilegedShell};
-use std::future::Future;
+use crate::runtime::spawn_background;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -105,7 +105,7 @@ impl UpdateOrchestrator {
             cancel_notify: cancel_notify.clone(),
         };
 
-        spawn_background(move || async move {
+        spawn_background(async move {
             let any_needs_root = backends.iter().any(|(b, _)| b.needs_root());
 
             // --- Authentication phase ---
@@ -229,7 +229,7 @@ pub fn run_cache_bypass(
     mode: crate::backends::nix::CacheBypassMode,
     tx: async_channel::Sender<OrchestratorEvent>,
 ) {
-    spawn_background(move || async move {
+    spawn_background(async move {
         let _ = tx.send(OrchestratorEvent::AuthStarted).await;
         let shell = match PrivilegedShell::new().await {
             Ok(s) => Arc::new(tokio::sync::Mutex::new(s)),
@@ -266,16 +266,6 @@ pub fn run_cache_bypass(
     });
 }
 
-/// Spawns a background OS thread with a single-threaded Tokio runtime and
-/// drives the provided async closure to completion on it.
-fn spawn_background<F, Fut>(f: F)
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
-    drop(crate::runtime::runtime().spawn(f()));
-}
-
 /// Drives the cleanup/maintenance sequence for a set of backends, sending
 /// progress events to the UI via an [`async_channel`].  Reuses [`OrchestratorEvent`].
 pub struct CleanupOrchestrator {
@@ -291,7 +281,7 @@ impl CleanupOrchestrator {
     /// [`OrchestratorEvent`] messages to `tx` in arrival order.
     pub fn run_all(&self, tx: async_channel::Sender<OrchestratorEvent>) {
         let backends = self.backends.clone();
-        spawn_background(move || async move {
+        spawn_background(async move {
             let any_needs_root = backends.iter().any(|b| b.needs_root());
 
             let shell: Option<Arc<tokio::sync::Mutex<PrivilegedShell>>> = if any_needs_root {

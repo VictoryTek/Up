@@ -340,7 +340,7 @@ impl UpgradePage {
                                         let (result_tx, result_rx) =
                                             async_channel::bounded::<Result<(), String>>(1);
 
-                                        crate::ui::spawn_background_async(move || async move {
+                                        crate::runtime::spawn_background(async move {
                                             let outcome =
                                                 upgrade::run_upgrade(&distro2, &log_tx).await;
                                             drop(log_tx);

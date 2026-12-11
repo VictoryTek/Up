@@ -75,7 +75,7 @@ impl UpWindow {
                 Option<(upgrade::NixOsConfigType, String)>,
             )>(1);
 
-            super::spawn_background_async(move || async move {
+            crate::runtime::spawn_background(async move {
                 let info = upgrade::detect_distro();
                 let nixos_extra = if info.id == "nixos" {
                     let config_type = upgrade::detect_nixos_config_type();
@@ -827,7 +827,7 @@ impl UpWindow {
                                 Option<u64>,
                             );
                             let (tx, rx) = async_channel::bounded::<CheckPayload>(1);
-                            super::spawn_background_async(move || async move {
+                            crate::runtime::spawn_background(async move {
                                 let executor = crate::executor::SystemExecutor;
                                 let count = backend_clone.count_available(&executor).await;
                                 let list = backend_clone.list_available(&executor).await;
@@ -965,7 +965,7 @@ impl UpWindow {
         {
             let (detect_tx, detect_rx) = async_channel::unbounded::<Vec<Arc<dyn Backend>>>();
 
-            super::spawn_background_async(move || async move {
+            crate::runtime::spawn_background(async move {
                 let disabled = crate::config::load_config().disabled_plugins;
                 let backends = crate::backends::detect_backends(&disabled);
                 let _ = detect_tx.send(backends).await;
@@ -1374,7 +1374,7 @@ fn maybe_warn_low_space(banner: &adw::Banner, needed: Option<u64>) {
     };
     let banner = banner.clone();
     let (tx, rx) = async_channel::bounded::<u64>(1);
-    super::spawn_background_async(move || async move {
+    crate::runtime::spawn_background(async move {
         let _ = tx.send(crate::disk::detect_available_space()).await;
     });
     glib::spawn_future_local(async move {

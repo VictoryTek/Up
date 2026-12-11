@@ -609,7 +609,7 @@ fn show_changelog_dialog(
     dialog.present(Some(parent));
 
     let (tx, rx) = async_channel::bounded::<Result<String, String>>(1);
-    super::spawn_background_async(move || async move {
+    crate::runtime::spawn_background(async move {
         let result = crate::changelog::fetch_changelog(kind, &packages)
             .await
             .map_err(|e| e.to_string());
