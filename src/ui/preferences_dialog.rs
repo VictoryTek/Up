@@ -80,9 +80,7 @@ fn warnings_group() -> adw::PreferencesGroup {
     ));
     battery.set_value(f64::from(config.battery_warn_percent));
     battery.connect_value_notify(|row| {
-        let mut cfg = crate::config::load_config();
-        cfg.battery_warn_percent = row.value() as u8;
-        let _ = crate::config::save_config(&cfg);
+        save_setting(|cfg| cfg.battery_warn_percent = row.value() as u8);
     });
     group.add(&battery);
 
@@ -94,11 +92,15 @@ fn warnings_group() -> adw::PreferencesGroup {
         .active(config.warn_metered)
         .build();
     metered.connect_active_notify(|row| {
-        let mut cfg = crate::config::load_config();
-        cfg.warn_metered = row.is_active();
-        let _ = crate::config::save_config(&cfg);
+        save_setting(|cfg| cfg.warn_metered = row.is_active());
     });
     group.add(&metered);
 
     group
+}
+
+fn save_setting(change: impl FnOnce(&mut crate::config::AppConfig)) {
+    let mut cfg = crate::config::load_config();
+    change(&mut cfg);
+    let _ = crate::config::save_config(&cfg);
 }

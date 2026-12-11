@@ -1267,6 +1267,14 @@ fn spawn_cleanup(
     });
 }
 
+/// True when the update was applied now, not merely held or staged.
+fn is_updated(result: &UpdateResult) -> bool {
+    matches!(
+        result,
+        UpdateResult::Success { .. } | UpdateResult::SuccessWithSelfUpdate { .. }
+    )
+}
+
 /// Flags folded back into a caller's own loop state by [`apply_backend_finished`].
 #[derive(Default)]
 struct BackendFinishedOutcome {
@@ -1295,9 +1303,7 @@ fn apply_backend_finished(
     if *kind == BackendKind::Nix {
         match result {
             UpdateResult::CacheMiss => recheck.start(),
-            UpdateResult::Success { .. } | UpdateResult::SuccessWithSelfUpdate { .. } => {
-                recheck.stop()
-            }
+            result if is_updated(result) => recheck.stop(),
             _ => {}
         }
     }
@@ -1464,10 +1470,7 @@ fn spawn_cache_bypass(
                     log_panel.append_line(&format!("[{kind}] {line}"));
                 }
                 OrchestratorEvent::BackendFinished(kind, result) => {
-                    updated = matches!(
-                        result,
-                        UpdateResult::Success { .. } | UpdateResult::SuccessWithSelfUpdate { .. }
-                    );
+                    updated = is_updated(&result);
                     let rows_borrowed = rows.borrow();
                     if let Some((_, row)) = rows_borrowed.iter().find(|(k, _)| *k == kind) {
                         match &result {

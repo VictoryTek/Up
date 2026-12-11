@@ -117,7 +117,9 @@ impl CacheRecheck {
 
         if let Some(app) = gio::Application::default() {
             let notification = gio::Notification::new(&title);
-            notification.set_body(Some(&gettext("Open Up to apply the held-back update.")));
+            notification.set_body(Some(&gettext(
+                "Select Update All to apply the held-back update.",
+            )));
             app.send_notification(Some("vexos-cache-ready"), &notification);
         }
     }
