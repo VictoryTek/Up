@@ -1,6 +1,7 @@
 pub mod flatpak;
 pub mod fwupd;
 pub mod homebrew;
+mod names;
 pub mod nix;
 pub mod os_package_manager;
 

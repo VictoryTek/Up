@@ -1,3 +1,4 @@
+use crate::backends::names::is_valid_package_name;
 use crate::backends::{Backend, BackendError, BackendKind, UpdateResult};
 use crate::executor::CommandExecutor;
 use std::future::Future;
@@ -149,17 +150,7 @@ impl Backend for AptBackend {
         Box::pin(async move {
             // Validate: package names must be safe shell tokens.
             for pkg in items {
-                if pkg.is_empty()
-                    || pkg.len() > 255
-                    || pkg.chars().any(|c| {
-                        !(c.is_ascii_alphanumeric()
-                            || c == '-'
-                            || c == '+'
-                            || c == '.'
-                            || c == '_'
-                            || c == ':')
-                    })
-                {
+                if !is_valid_package_name(pkg, &['+', ':']) {
                     return UpdateResult::Error(BackendError::from_string(format!(
                         "Invalid package name: {:?}",
                         pkg
@@ -336,12 +327,7 @@ impl Backend for DnfBackend {
         Box::pin(async move {
             // Validate: package names must be safe shell tokens.
             for pkg in items {
-                if pkg.is_empty()
-                    || pkg.len() > 255
-                    || pkg
-                        .chars()
-                        .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_'))
-                {
+                if !is_valid_package_name(pkg, &['+']) {
                     return UpdateResult::Error(BackendError::from_string(format!(
                         "Invalid package name: {:?}",
                         pkg
@@ -618,7 +604,7 @@ impl Backend for ZypperBackend {
             let stdout = String::from_utf8_lossy(&list_out.stdout);
             let orphans: Vec<String> = parse_zypper_orphaned(&stdout)
                 .into_iter()
-                .filter(|n| is_safe_pkg_name(n))
+                .filter(|n| is_valid_package_name(n, &['+']))
                 .collect();
 
             if orphans.is_empty() {
@@ -655,12 +641,7 @@ impl Backend for ZypperBackend {
         Box::pin(async move {
             // Validate: package names must be safe shell tokens.
             for pkg in items {
-                if pkg.is_empty()
-                    || pkg.len() > 255
-                    || pkg
-                        .chars()
-                        .any(|c| !(c.is_ascii_alphanumeric() || c == '-' || c == '.' || c == '_'))
-                {
+                if !is_valid_package_name(pkg, &['+']) {
                     return UpdateResult::Error(BackendError::from_string(format!(
                         "Invalid package name: {:?}",
                         pkg
@@ -760,13 +741,6 @@ pub(crate) fn parse_zypper_orphaned(output: &str) -> Vec<String> {
         .filter_map(|l| l.split('|').nth(2).map(|s| s.trim().to_string()))
         .filter(|s| !s.is_empty())
         .collect()
-}
-
-pub(crate) fn is_safe_pkg_name(name: &str) -> bool {
-    !name.is_empty()
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '+' | '-'))
 }
 
 #[cfg(test)]
