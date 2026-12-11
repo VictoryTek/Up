@@ -23,7 +23,6 @@
       "Bash(scripts/preflight.sh:*)",
       "Bash(desktop-file-validate:*)",
       "Bash(appstreamcli validate:*)",
-      "Bash(find .:*)",
       "Bash(grep:*)",
       "Bash(stat:*)",
       "Bash(ls:*)",
