@@ -271,9 +271,17 @@ fn is_kernel_name(name: &str) -> bool {
         && rc.is_none_or(|rc| !rc.is_empty() && rc.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// VexOS password overrides: tracked, but readable by root only. They set
+/// nothing but a password hash, so they cannot change which kernel is built.
+const ROOT_ONLY_OVERRIDES: [&str; 2] = ["user-override.nix", "stateless-user-override.nix"];
+
+/// Stands in for an unreadable override, and keeps NixOS from rejecting a
+/// configuration in which no user appears able to log in.
+const OVERRIDE_STAND_IN: &str = "{ users.allowNoPasswordLogin = true; }\n";
+
 /// Copy the files git tracks in `source` into the existing directory `dest`:
 /// what `git+file://<source>` would read, without untracked files such as
-/// `secrets/`.
+/// `secrets/`. Symlinks stay symlinks, so their targets are not copied.
 ///
 /// `/etc/nixos` belongs to root, and Nix refuses to open another user's
 /// repository, so the recheck evaluates this copy instead.
@@ -300,14 +308,28 @@ async fn snapshot_tracked_files(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         }
-        match std::fs::copy(source.join(name), &target) {
-            Ok(_) => {}
+        match copy_entry(&source.join(name), &target) {
+            Ok(()) => {}
             // Tracked but deleted from the working tree.
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && ROOT_ONLY_OVERRIDES.contains(&name) =>
+            {
+                std::fs::write(&target, OVERRIDE_STAND_IN).map_err(|e| e.to_string())?;
+            }
             Err(e) => return Err(format!("Failed to copy {name}: {e}")),
         }
     }
     Ok(())
+}
+
+fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(source)?.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(source)?, target)
+    } else {
+        std::fs::copy(source, target).map(|_| ())
+    }
 }
 
 /// A new directory only this user can read, removed on drop.
@@ -1184,6 +1206,41 @@ mod tests {
             "module"
         );
         assert!(!dest.join("secrets").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn snapshot_keeps_symlinks_and_stubs_unreadable_password_override() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("up-snapshot-perm-{}", std::process::id()));
+        let (source, dest) = (root.join("source"), root.join("dest"));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("untracked-secret"), "secret").unwrap();
+        std::os::unix::fs::symlink("untracked-secret", source.join("link.nix")).unwrap();
+        let hidden = source.join("user-override.nix");
+        std::fs::write(&hidden, "hash").unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads the file anyway; the stand-in cannot be exercised then.
+        let unreadable = std::fs::read(&hidden).is_err();
+        let runner = MockExecutor::with_output("link.nix\0user-override.nix\0");
+
+        snapshot_tracked_files(&runner, &source, &dest)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_link(dest.join("link.nix")).unwrap(),
+            std::path::Path::new("untracked-secret")
+        );
+        assert!(!dest.join("untracked-secret").exists());
+        if unreadable {
+            assert_eq!(
+                std::fs::read_to_string(dest.join("user-override.nix")).unwrap(),
+                "{ users.allowNoPasswordLogin = true; }\n"
+            );
+        }
         let _ = std::fs::remove_dir_all(&root);
     }
 
