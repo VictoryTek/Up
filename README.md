@@ -16,15 +16,15 @@ A modern Linux system update & upgrade application built with Rust, GTK4, and li
 - **Firmware** — updates device firmware from LVFS via `fwupd`, and tells you when a reboot is needed to apply it
 - **Plugin backends** — adds further package managers from YAML descriptors
 - **One-click "Update All"** with live terminal output and a progress bar
-- **Selective updates** — pick individual packages (not for firmware, plugins, VexOS, or Nix other than flake-based NixOS), or skip a whole source
-- **"What's new"** changelogs and an estimated download size, where the source provides them
+- **Selective updates** — pick individual packages (APT, DNF, Zypper, Flatpak, Homebrew) or flake inputs (flake-based NixOS, not VexOS) from lists of up to 50, or skip a whole source
+- **"What's new"** changelogs and an estimated update size, where the source provides them
 - **Clean Up** — removes unused packages and old data, per source
 - **Warnings** before updating on a metered connection or low battery
 - **Background check** — `up --check` sends a desktop notification about pending updates
 
 ### Upgrade Mode
-- Upgrade your distro to the **next release** (Ubuntu, Fedora, openSUSE Leap, NixOS)
-- **Prerequisite checks:** packages are current, disk space is sufficient
+- Upgrade your distro to the **next release** (Ubuntu, Fedora, openSUSE Leap, channel-based NixOS)
+- **Prerequisite checks:** packages are current (on NixOS, that `nixos-rebuild` is available), disk space is sufficient
 - **Backup confirmation** before proceeding
 - **Guided flow** with confirmation dialog before execution
 - Live streaming output during the upgrade process
@@ -33,26 +33,26 @@ A modern Linux system update & upgrade application built with Rust, GTK4, and li
 
 | Distro | Update | Upgrade |
 |--------|--------|---------|
-| NixOS | ✅ Nix | ✅ channel switch, or flake update and rebuild |
-| VexOS | ✅ `vexos-update` | ✅ as NixOS |
+| NixOS | ✅ Nix | ✅ channel switch (flake systems get manual instructions) |
+| VexOS | ✅ `vexos-update` | ❌ manual instructions (flake) |
 | Ubuntu | ✅ APT | ✅ `do-release-upgrade` |
 | Debian and other APT distros | ✅ APT | ❌ |
 | Fedora | ✅ DNF | ✅ `dnf system-upgrade` |
 | Arch Linux | ✅ Pacman | ❌ (rolling release) |
-| openSUSE Leap | ✅ Zypper | ✅ `zypper dup` |
+| openSUSE Leap | ✅ Zypper | ✅ `zypper dup` (does not change your repository URLs) |
 | Alpine, Void | ✅ bundled plugins (APK, XBPS) | ❌ |
 
 ### VexOS
 
 VexOS is a NixOS variant, detected by the file `/etc/nixos/vexos-variant`, which holds the flake configuration name. On a flake-based VexOS system, updates run `vexos-update`. If it holds an update back because packages would have to be built locally, Up explains why and offers `just deploy` or `just update-all` to go ahead anyway.
 
-On other flake-based NixOS systems, Up uses the only entry in `nixosConfigurations`, or the one matching the hostname. To choose another, write its name to `/etc/nixos/vexos-variant`. Note that this also makes Up treat the system as VexOS.
+On other flake-based NixOS systems, Up uses the only entry in `nixosConfigurations`, or the one matching the hostname. To choose another, write its name to `/etc/nixos/vexos-variant`. Note that this also makes Up treat the system as VexOS, so updates then need `vexos-update`.
 
 ## Plugin Backends
 
 A plugin is a YAML file describing how to detect, list, update and clean up a package manager. APK and XBPS ship with Up; [`examples/plugins/`](examples/plugins/) has eopkg and swupd.
 
-Up reads `*.yaml` files from `up/backends.d/` in each `XDG_DATA_DIRS` entry, then `~/.local/share/up/backends.d/`, then `/etc/up/backends.d/` (later ones win). Plugins in your home directory cannot run as root. Turn plugins off in **Preferences**.
+Up reads `*.yaml` and `*.yml` files from `up/backends.d/` in each `XDG_DATA_DIRS` entry, then `$XDG_DATA_HOME/up/backends.d/` (default `~/.local/share`), then `/etc/up/backends.d/` (later ones win). Plugins in your home directory cannot run as root. Turn plugins off in **Preferences**.
 
 ## Installation
 
@@ -111,12 +111,14 @@ Notifications need `notify-send`.
 
 ## CI/CD
 
-GitHub Actions, mirrored by GitLab CI:
+GitHub Actions runs:
 
 - **Pull requests and pushes to `main`**: `cargo fmt`, `cargo clippy`, `cargo build`, `cargo test`, desktop file and AppStream validation, and `cargo audit`
-- **Version tags** (`v*.*.*`): publishes a GitHub Release with an `x86_64` Linux binary built by Nix
+- **Version tags** (`v*.*.*`): publishes a GitHub Release with the `x86_64` Linux binary from the Nix build
 
-Up has code to run inside a Flatpak sandbox (host commands go through `flatpak-spawn --host`), but there is no Flatpak manifest or Flathub package yet.
+GitLab CI also builds and tests the project.
+
+There is no Flatpak manifest or Flathub package yet.
 
 ## Architecture
 
