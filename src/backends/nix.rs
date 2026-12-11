@@ -304,6 +304,15 @@ async fn snapshot_tracked_files(
     }
 
     for name in listing.stdout.split('\0').filter(|n| !n.is_empty()) {
+        // The index can still list files under a directory that has since been
+        // replaced by a symlink; following it could copy untracked files.
+        let through_symlink = Path::new(name)
+            .ancestors()
+            .skip(1)
+            .any(|dir| !dir.as_os_str().is_empty() && source.join(dir).is_symlink());
+        if through_symlink {
+            continue;
+        }
         let target = dest.join(name);
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -1241,6 +1250,25 @@ mod tests {
                 "{ users.allowNoPasswordLogin = true; }\n"
             );
         }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn snapshot_does_not_copy_through_a_symlinked_directory() {
+        let root = std::env::temp_dir().join(format!("up-snapshot-dir-{}", std::process::id()));
+        let (source, dest) = (root.join("source"), root.join("dest"));
+        std::fs::create_dir_all(source.join("secrets")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("secrets/key"), "secret").unwrap();
+        // `modules/key` is still in git's index, but `modules` became a symlink.
+        std::os::unix::fs::symlink("secrets", source.join("modules")).unwrap();
+        let runner = MockExecutor::with_output("modules/key\0");
+
+        snapshot_tracked_files(&runner, &source, &dest)
+            .await
+            .unwrap();
+
+        assert!(!dest.join("modules/key").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 
