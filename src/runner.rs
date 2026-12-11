@@ -405,6 +405,9 @@ impl CommandRunner {
     /// If `program` is `"pkexec"` and a [`PrivilegedShell`] was provided at
     /// construction time, the command is routed through the already-elevated
     /// shell instead of spawning a new `pkexec` process.
+    ///
+    /// Pass root commands as plain argv, with environment variables set through
+    /// `env KEY=value`. Use `sh -c` only for a script that chains commands.
     pub async fn run(&self, program: &str, args: &[&str]) -> Result<String, BackendError> {
         let display_cmd = format!("{} {}", program, args.join(" "));
         self.send(format!("$ {display_cmd}")).await;

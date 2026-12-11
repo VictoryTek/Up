@@ -62,6 +62,22 @@ fn is_vexos() -> bool {
     std::path::Path::new("/etc/nixos/vexos-variant").exists()
 }
 
+/// PATH for root commands on NixOS: `pkexec` resets PATH to a minimal set that
+/// leaves out the NixOS tool directories.
+pub(crate) const NIXOS_ROOT_PATH: &str =
+    "/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin";
+
+/// Run a chained shell script as root with the NixOS PATH restored.
+async fn run_nixos_root_script(
+    runner: &dyn CommandExecutor,
+    script: &str,
+) -> Result<String, BackendError> {
+    let path = format!("PATH={NIXOS_ROOT_PATH}");
+    runner
+        .run("pkexec", &["env", &path, "sh", "-c", script])
+        .await
+}
+
 /// Validates that a string is safe to use as a NixOS flake output attribute.
 /// Only ASCII alphanumeric, hyphen, underscore, and dot are permitted.
 fn validate_flake_attr(name: &str) -> Result<String, String> {
@@ -631,21 +647,7 @@ impl Backend for NixBackend {
                     // but configs are "vexos-nvidia", "vexos-intel", "vexos-vm").
                     if is_vexos() {
                         // VexOS path: single wrapper script handles everything internally.
-                        // pkexec resets PATH, so we restore the NixOS binary paths
-                        // explicitly via `env PATH=...` before invoking sh.
-                        match runner
-                            .run(
-                                "pkexec",
-                                &[
-                                    "env",
-                                    "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                                    "sh",
-                                    "-c",
-                                    "stdbuf -oL -eL vexos-update",
-                                ],
-                            )
-                            .await
-                        {
+                        match run_nixos_root_script(runner, "stdbuf -oL -eL vexos-update").await {
                             Ok(output) => {
                                 let items = parse_nix_build_items(&output);
                                 UpdateResult::Success {
@@ -663,8 +665,6 @@ impl Backend for NixBackend {
                             Err(e) => return UpdateResult::Error(BackendError::from_string(e)),
                         };
                         // Single pkexec invocation so polkit only prompts once.
-                        // pkexec resets PATH, so we restore the NixOS binary paths
-                        // explicitly via `env PATH=...` before invoking sh.
                         // config_name is validated by validate_flake_attr (ASCII
                         // alphanumeric / hyphen / underscore / dot only), so it is
                         // safe to interpolate into the shell command string.
@@ -676,44 +676,26 @@ impl Backend for NixBackend {
                          nixos-rebuild switch --flake /etc/nixos#{} --refresh --print-build-logs",
                             config_name
                         );
-                        match runner
-                        .run(
-                            "pkexec",
-                            &[
-                                "env",
-                                "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                                "sh",
-                                "-c",
-                                &cmd,
-                            ],
-                        )
-                        .await
-                    {
-                        Ok(output) => {
-                            let items = parse_nix_build_items(&output);
-                            UpdateResult::Success {
-                                updated_count: items.len(),
-                                updated_items: items,
+                        match run_nixos_root_script(runner, &cmd).await {
+                            Ok(output) => {
+                                let items = parse_nix_build_items(&output);
+                                UpdateResult::Success {
+                                    updated_count: items.len(),
+                                    updated_items: items,
+                                }
                             }
+                            Err(e) => UpdateResult::Error(e),
                         }
-                        Err(e) => UpdateResult::Error(e),
-                    }
                     }
                 } else {
                     // Legacy NixOS channels: single pkexec so polkit only prompts once.
-                    match runner
-                        .run(
-                            "pkexec",
-                            &[
-                                "env",
-                                "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                                "sh",
-                                "-c",
-                                "stdbuf -oL -eL nix-channel --update && \
+                    match run_nixos_root_script(
+                        runner,
+                        "stdbuf -oL -eL nix-channel --update && \
                                  stdbuf -oL -eL nixos-rebuild switch --print-build-logs",
-                            ],
-                        )
-                        .await {
+                    )
+                    .await
+                    {
                         Ok(output) => {
                             let items = parse_nix_build_items(&output);
                             UpdateResult::Success {
@@ -910,19 +892,7 @@ impl Backend for NixBackend {
                  nixos-rebuild switch --flake /etc/nixos#{} --refresh --print-build-logs",
                 inputs_str, config_name
             );
-            match runner
-                .run(
-                    "pkexec",
-                    &[
-                        "env",
-                        "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                        "sh",
-                        "-c",
-                        &cmd,
-                    ],
-                )
-                .await
-            {
+            match run_nixos_root_script(runner, &cmd).await {
                 Ok(output) => {
                     let items = parse_nix_build_items(&output);
                     UpdateResult::Success {
@@ -953,8 +923,7 @@ impl CacheBypassMode {
     }
 }
 
-/// Run `just deploy` / `just update-all` in `/etc/nixos` as root, via the
-/// same pkexec + PATH-restoration pattern used for `vexos-update`.
+/// Run `just deploy` / `just update-all` in `/etc/nixos` as root.
 pub(crate) async fn run_cache_bypass(
     mode: CacheBypassMode,
     runner: &dyn CommandExecutor,
@@ -963,19 +932,7 @@ pub(crate) async fn run_cache_bypass(
         "cd /etc/nixos && stdbuf -oL -eL just {}",
         mode.just_recipe()
     );
-    match runner
-        .run(
-            "pkexec",
-            &[
-                "env",
-                "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                "sh",
-                "-c",
-                &cmd,
-            ],
-        )
-        .await
-    {
+    match run_nixos_root_script(runner, &cmd).await {
         Ok(output) => {
             let items = parse_nix_build_items(&output);
             UpdateResult::Success {

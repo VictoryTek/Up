@@ -119,9 +119,11 @@ impl Backend for AptBackend {
                 .run(
                     "pkexec",
                     &[
-                        "sh",
-                        "-c",
-                        "DEBIAN_FRONTEND=noninteractive apt autoremove -y",
+                        "env",
+                        "DEBIAN_FRONTEND=noninteractive",
+                        "apt",
+                        "autoremove",
+                        "-y",
                     ],
                 )
                 .await
@@ -157,13 +159,17 @@ impl Backend for AptBackend {
                     )));
                 }
             }
-            // DEBIAN_FRONTEND must be set in the shell environment; sh -c is required here
-            let pkg_list = items.join(" ");
-            let cmd = format!(
-                "LC_ALL=C DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y {}",
-                pkg_list
-            );
-            match runner.run("pkexec", &["sh", "-c", &cmd]).await {
+            let mut args = vec![
+                "env",
+                "LC_ALL=C",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "install",
+                "--only-upgrade",
+                "-y",
+            ];
+            args.extend(items.iter().map(String::as_str));
+            match runner.run("pkexec", &args).await {
                 Ok(output) => UpdateResult::Success {
                     updated_count: count_apt_upgraded(&output),
                     updated_items: Vec::new(),
@@ -614,12 +620,8 @@ impl Backend for ZypperBackend {
                 };
             }
 
-            // Step 2: Remove orphans with privilege via a shell string.
-            let pkg_list = orphans.join(" ");
-            let cmd = format!("LANG=C LC_ALL=C zypper remove -y {}", pkg_list);
-            let zypper_args = vec!["sh", "-c", cmd.as_str()];
-
-            match runner.run("pkexec", &zypper_args).await {
+            // Step 2: Remove orphans with privilege.
+            match runner.run("pkexec", &zypper_remove_args(&orphans)).await {
                 Ok(_) => UpdateResult::Success {
                     updated_count: orphans.len(),
                     updated_items: Vec::new(),
@@ -658,6 +660,13 @@ impl Backend for ZypperBackend {
             }
         })
     }
+}
+
+/// `pkexec` arguments that remove the orphaned packages.
+fn zypper_remove_args(orphans: &[String]) -> Vec<&str> {
+    let mut args = vec!["env", "LANG=C", "LC_ALL=C", "zypper", "remove", "-y"];
+    args.extend(orphans.iter().map(String::as_str));
+    args
 }
 
 pub(crate) fn parse_checkupdates(output: &str) -> Vec<String> {
@@ -1150,5 +1159,67 @@ mod tests {
             "Listing... Done\nhtop/noble 3.3.0-1 amd64 [upgradable from: 3.2.2-1]\ncurl/noble 8.5.0-1 amd64 [upgradable from: 8.4.0-1]\n",
         );
         assert_eq!(AptBackend.count_available(&mock).await.unwrap(), 2);
+    }
+
+    fn argv(parts: &[&str]) -> (String, Vec<String>) {
+        (
+            "pkexec".into(),
+            parts.iter().map(|s| s.to_string()).collect(),
+        )
+    }
+
+    #[tokio::test]
+    async fn apt_cleanup_is_plain_argv() {
+        let mock = MockExecutor::with_output("");
+        AptBackend.run_cleanup(&mock).await;
+        assert_eq!(
+            mock.calls(),
+            [argv(&[
+                "env",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt",
+                "autoremove",
+                "-y"
+            ])]
+        );
+    }
+
+    #[tokio::test]
+    async fn apt_selected_update_passes_names_as_arguments() {
+        let mock = MockExecutor::with_output("");
+        let items = ["htop".to_string(), "libc6:amd64".to_string()];
+        AptBackend.run_selected_update(&items, &mock).await;
+        assert_eq!(
+            mock.calls(),
+            [argv(&[
+                "env",
+                "LC_ALL=C",
+                "DEBIAN_FRONTEND=noninteractive",
+                "apt-get",
+                "install",
+                "--only-upgrade",
+                "-y",
+                "htop",
+                "libc6:amd64",
+            ])]
+        );
+    }
+
+    #[test]
+    fn zypper_orphan_removal_is_plain_argv() {
+        let orphans = ["libfoo1".to_string(), "libstdc++6".to_string()];
+        assert_eq!(
+            zypper_remove_args(&orphans),
+            [
+                "env",
+                "LANG=C",
+                "LC_ALL=C",
+                "zypper",
+                "remove",
+                "-y",
+                "libfoo1",
+                "libstdc++6"
+            ]
+        );
     }
 }

@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use super::detect::{detect_nixos_config_type, DistroInfo, NixOsConfigType, UpgradeStrategy};
 use super::version::next_nixos_channel;
+use crate::backends::nix::NIXOS_ROOT_PATH;
 use crate::backends::BackendKind;
 use crate::executor::CommandExecutor;
 use crate::runner::{BackendEvent, CommandRunner, PrivilegedShell};
@@ -268,12 +269,6 @@ async fn upgrade_nixos(
     tx: &async_channel::Sender<String>,
     runner: &dyn CommandExecutor,
 ) -> Result<(), String> {
-    /// Colon-separated PATH prepended for NixOS tool access under pkexec.
-    ///
-    /// pkexec resets PATH to a minimal set, excluding NixOS-specific tool paths.
-    /// We set PATH explicitly via `/usr/bin/env` to avoid a shell wrapper.
-    const NIX_PATH: &str =
-        "/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin";
     let config_type = detect_nixos_config_type();
     match config_type {
         NixOsConfigType::LegacyChannel => {
@@ -301,7 +296,7 @@ async fn upgrade_nixos(
                 .await;
             // Pass channel_url as a positional argument; no sh -c needed.
             // /usr/bin/env sets PATH without requiring a shell.
-            let path_arg = format!("PATH={}", NIX_PATH);
+            let path_arg = format!("PATH={}", NIXOS_ROOT_PATH);
             if !run_step(
                 runner,
                 &[
@@ -340,7 +335,7 @@ async fn upgrade_nixos(
             let _ = tx
                 .send("Updating flake inputs in /etc/nixos...".into())
                 .await;
-            let path_arg = format!("PATH={}", NIX_PATH);
+            let path_arg = format!("PATH={}", NIXOS_ROOT_PATH);
             if !run_step(
                 runner,
                 &[
