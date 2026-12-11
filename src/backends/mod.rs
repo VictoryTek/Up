@@ -89,6 +89,23 @@ pub enum BackendKind {
     Plugin(String),
 }
 
+impl BackendKind {
+    /// The identifier a plugin descriptor would use for this backend.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Apt => "apt",
+            Self::Dnf => "dnf",
+            Self::Pacman => "pacman",
+            Self::Zypper => "zypper",
+            Self::Flatpak => "flatpak",
+            Self::Homebrew => "homebrew",
+            Self::Nix => "nix",
+            Self::Fwupd => "fwupd",
+            Self::Plugin(id) => id,
+        }
+    }
+}
+
 impl fmt::Display for BackendKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -300,21 +317,7 @@ pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
             continue;
         }
         // Skip plugins that duplicate a built-in backend
-        let plugin_id = descriptor.id.clone();
-        let is_builtin = backends.iter().any(|b| {
-            let kind = b.kind();
-            matches!(
-                (&kind, plugin_id.as_str()),
-                (BackendKind::Apt, "apt")
-                    | (BackendKind::Dnf, "dnf")
-                    | (BackendKind::Pacman, "pacman")
-                    | (BackendKind::Zypper, "zypper")
-                    | (BackendKind::Flatpak, "flatpak")
-                    | (BackendKind::Homebrew, "homebrew")
-                    | (BackendKind::Nix, "nix")
-                    | (BackendKind::Fwupd, "fwupd")
-            )
-        });
+        let is_builtin = backends.iter().any(|b| b.kind().id() == descriptor.id);
         if is_builtin {
             continue;
         }
@@ -333,7 +336,21 @@ pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
 
 #[cfg(test)]
 mod tests {
-    use super::BackendError;
+    use super::{BackendError, BackendKind};
+
+    #[test]
+    fn kind_id_matches_plugin_descriptor_ids() {
+        use BackendKind::*;
+        let ids: Vec<String> = [Apt, Dnf, Pacman, Zypper, Flatpak, Homebrew, Nix, Fwupd]
+            .iter()
+            .map(|k| k.id().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            ["apt", "dnf", "pacman", "zypper", "flatpak", "homebrew", "nix", "fwupd"]
+        );
+        assert_eq!(Plugin("apk".into()).id(), "apk");
+    }
 
     #[test]
     fn from_string_classifies_on_first_line_only() {
