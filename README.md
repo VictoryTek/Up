@@ -130,7 +130,7 @@ src/
 ├── runner.rs            # Command execution with streaming output, privileged shell
 ├── executor.rs          # Command execution interface (mockable in tests)
 ├── runtime.rs           # Shared Tokio runtime
-├── check.rs             # `up --check` notification mode
+├── background_check.rs  # `up --check` notification mode
 ├── config.rs            # Saved preferences
 ├── changelog.rs         # "What's new" text
 ├── progress.rs          # Progress parsing

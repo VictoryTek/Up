@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use super::detect::{detect_nixos_config_type, DistroInfo, NixOsConfigType, UpgradeStrategy};
 use super::version::next_nixos_channel;
-use crate::backends::nix::NIXOS_ROOT_PATH;
+use crate::backends::nix::NIXOS_ROOT_PATH_ENV;
 use crate::backends::BackendKind;
 use crate::executor::CommandExecutor;
 use crate::runner::{BackendEvent, CommandRunner, PrivilegedShell};
@@ -296,12 +296,11 @@ async fn upgrade_nixos(
                 .await;
             // Pass channel_url as a positional argument; no sh -c needed.
             // /usr/bin/env sets PATH without requiring a shell.
-            let path_arg = format!("PATH={}", NIXOS_ROOT_PATH);
             if !run_step(
                 runner,
                 &[
                     "/usr/bin/env",
-                    &path_arg,
+                    NIXOS_ROOT_PATH_ENV,
                     "nix-channel",
                     "--add",
                     &channel_url,
@@ -335,12 +334,11 @@ async fn upgrade_nixos(
             let _ = tx
                 .send("Updating flake inputs in /etc/nixos...".into())
                 .await;
-            let path_arg = format!("PATH={}", NIXOS_ROOT_PATH);
             if !run_step(
                 runner,
                 &[
                     "/usr/bin/env",
-                    &path_arg,
+                    NIXOS_ROOT_PATH_ENV,
                     "nix",
                     "flake",
                     "update",

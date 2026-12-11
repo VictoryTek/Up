@@ -80,7 +80,7 @@ impl UpdateOrchestrator {
         Self { backends }
     }
 
-    /// Spawn the update work on a background OS thread and stream
+    /// Spawn the update work on the shared runtime and stream
     /// [`OrchestratorEvent`] messages to `tx` in arrival order.
     ///
     /// The caller (GTK main thread) should receive from the matching receiver
@@ -270,7 +270,7 @@ impl CleanupOrchestrator {
         Self { backends }
     }
 
-    /// Spawn the cleanup work on a background OS thread and stream
+    /// Spawn the cleanup work on the shared runtime and stream
     /// [`OrchestratorEvent`] messages to `tx` in arrival order.
     pub fn run_all(&self, tx: async_channel::Sender<OrchestratorEvent>) {
         let backends = self.backends.clone();

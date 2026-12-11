@@ -65,17 +65,16 @@ fn is_vexos() -> bool {
 
 /// PATH for root commands on NixOS: `pkexec` resets PATH to a minimal set that
 /// leaves out the NixOS tool directories.
-pub(crate) const NIXOS_ROOT_PATH: &str =
-    "/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin";
+pub(crate) const NIXOS_ROOT_PATH_ENV: &str =
+    "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin";
 
 /// Run a chained shell script as root with the NixOS PATH restored.
 async fn run_nixos_root_script(
     runner: &dyn CommandExecutor,
     script: &str,
 ) -> Result<String, BackendError> {
-    let path = format!("PATH={NIXOS_ROOT_PATH}");
     runner
-        .run("pkexec", &["env", &path, "sh", "-c", script])
+        .run("pkexec", &["env", NIXOS_ROOT_PATH_ENV, "sh", "-c", script])
         .await
 }
 
@@ -205,11 +204,11 @@ pub(crate) fn resolve_nixos_flake_attr() -> Result<String, String> {
 /// human-readable names of the store paths that were actually built or
 /// fetched.
 ///
-/// Scans for the header lines
-/// ("these N derivations will be built:" / "these N paths will be fetched
-/// ...:", absent when the system is already up to date), then collects the indented `/nix/store/...` path lines that
-/// follow each header, stripping the `/nix/store/<hash>-` prefix and `.drv`
-/// suffix to produce a readable name (e.g. `firefox-128.0`).
+/// Scans for the header lines ("these N derivations will be built:" /
+/// "these N paths will be fetched ...:"), which are absent when the system is
+/// already up to date, then collects the indented `/nix/store/...` path lines
+/// that follow each header, stripping the `/nix/store/<hash>-` prefix and
+/// `.drv` suffix to produce a readable name (e.g. `firefox-128.0`).
 pub(crate) fn parse_nix_build_items(output: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut in_list = false;
@@ -625,11 +624,17 @@ impl Backend for NixBackend {
                     // but configs are "vexos-nvidia", "vexos-intel", "vexos-vm").
                     if is_vexos() {
                         // VexOS path: single wrapper script handles everything internally.
-                        let path = format!("PATH={NIXOS_ROOT_PATH}");
                         match runner
                             .run(
                                 "pkexec",
-                                &["env", &path, "stdbuf", "-oL", "-eL", "vexos-update"],
+                                &[
+                                    "env",
+                                    NIXOS_ROOT_PATH_ENV,
+                                    "stdbuf",
+                                    "-oL",
+                                    "-eL",
+                                    "vexos-update",
+                                ],
                             )
                             .await
                         {
@@ -1000,12 +1005,12 @@ mod tests {
     }
 
     #[test]
-    fn test_count_nix_store_ops_zero() {
+    fn test_parse_nix_build_items_zero() {
         assert_eq!(parse_nix_build_items("nothing to do").len(), 0);
     }
 
     #[test]
-    fn test_count_nix_store_ops_build_only() {
+    fn test_parse_nix_build_items_build_only() {
         let output = "these 3 derivations will be built:\n  \
              /nix/store/aaa-foo-1.0.drv\n  \
              /nix/store/bbb-bar-2.0.drv\n  \
@@ -1014,7 +1019,7 @@ mod tests {
     }
 
     #[test]
-    fn test_count_nix_store_ops_fetch_only() {
+    fn test_parse_nix_build_items_fetch_only() {
         let output = "these 5 paths will be fetched (10 MiB download, 50 MiB unpacked):\n  \
              /nix/store/aaa-foo-1.0\n  \
              /nix/store/bbb-bar-2.0\n  \
@@ -1025,7 +1030,7 @@ mod tests {
     }
 
     #[test]
-    fn test_count_nix_store_ops_build_and_fetch() {
+    fn test_parse_nix_build_items_build_and_fetch() {
         let output = "these 2 derivations will be built:\n  \
              /nix/store/aaa-foo-1.0.drv\n  \
              /nix/store/bbb-bar-2.0.drv\n\
