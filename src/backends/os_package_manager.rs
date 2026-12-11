@@ -660,9 +660,12 @@ impl Backend for ZypperBackend {
                     )));
                 }
             }
-            let mut args = vec!["zypper", "--non-interactive", "update"];
-            args.extend(items.iter().map(|s| s.as_str()));
-            match runner.run("pkexec", &args).await {
+            // LANG/LC_ALL=C keep the summary line parseable by count_zypper_upgraded.
+            let cmd = format!(
+                "LANG=C LC_ALL=C zypper --non-interactive update {}",
+                items.join(" ")
+            );
+            match runner.run("pkexec", &["sh", "-c", &cmd]).await {
                 Ok(output) => UpdateResult::Success {
                     updated_count: count_zypper_upgraded(&output),
                     updated_items: Vec::new(),
@@ -701,7 +704,18 @@ pub(crate) fn parse_zypper_list_updates(output: &str) -> Vec<String> {
 }
 
 pub(crate) fn count_zypper_upgraded(output: &str) -> usize {
-    output.lines().filter(|l| l.contains("done")).count()
+    // zypper summary line: "N packages to upgrade, M new, ..." (LANG=C).
+    output
+        .lines()
+        .find_map(|l| {
+            let (count, rest) = l.split_once(' ')?;
+            if rest.starts_with("package to upgrade") || rest.starts_with("packages to upgrade") {
+                count.parse().ok()
+            } else {
+                None
+            }
+        })
+        .unwrap_or(0)
 }
 
 pub(crate) fn count_apt_autoremovals(output: &str) -> usize {
@@ -830,13 +844,6 @@ mod tests {
     fn test_count_pacman_upgraded_none() {
         let output = "there is nothing to do\n";
         assert_eq!(count_pacman_upgraded(output), 0);
-    }
-
-    #[test]
-    fn test_count_zypper_upgraded_some() {
-        let output =
-            "Retrieving package htop.rpm (1/2)...done\nRetrieving package curl.rpm (2/2)...done\n";
-        assert_eq!(count_zypper_upgraded(output), 2);
     }
 
     #[test]
@@ -985,20 +992,57 @@ mod tests {
         );
     }
 
+    /// `zypper update -y` output: two upgrades plus one new dependency, with
+    /// several "done" progress lines per package.
+    const ZYPPER_UPDATE_OUTPUT: &str = "Loading repository data...\n\
+        Reading installed packages...\n\
+        \n\
+        The following NEW package is going to be installed:\n  libfoo1\n\
+        \n\
+        The following 2 packages are going to be upgraded:\n  curl htop\n\
+        \n\
+        2 packages to upgrade, 1 new.\n\
+        Retrieving: libfoo1-1.0-1.1.x86_64 (1/3) ...[done]\n\
+        Retrieving: curl-8.5.0-1.1.x86_64 (2/3) ...[done]\n\
+        Retrieving: htop-3.3.0-1.1.x86_64 (3/3) ...[done]\n\
+        Checking for file conflicts: ...[done]\n\
+        (1/3) Installing: libfoo1-1.0-1.1.x86_64 ...[done]\n\
+        (2/3) Installing: curl-8.5.0-1.1.x86_64 ...[done]\n\
+        (3/3) Installing: htop-3.3.0-1.1.x86_64 ...[done]\n";
+
     #[tokio::test]
     async fn test_zypper_run_update_success() {
-        let output = "Retrieving package htop-3.3.0.x86_64 (1/3)...done\nRetrieving package curl-8.5.0.x86_64 (2/3)...done\nRetrieving package openssl-3.1.4.x86_64 (3/3)...done\n";
-        let mock = MockExecutor::with_output(output);
+        let mock = MockExecutor::with_output(ZYPPER_UPDATE_OUTPUT);
         let result = ZypperBackend.run_update(&mock).await;
         assert!(
             matches!(
                 result,
                 UpdateResult::Success {
-                    updated_count: 3,
+                    updated_count: 2,
                     ..
                 }
             ),
-            "Expected Success {{ updated_count: 3 }}, got {:?}",
+            "Expected Success {{ updated_count: 2 }}, got {:?}",
+            result
+        );
+    }
+
+    #[tokio::test]
+    async fn test_zypper_run_selected_update_success() {
+        let mock = MockExecutor::with_output(
+            "1 package to upgrade.\n(1/1) Installing: htop-3.3.0-1.1.x86_64 ...[done]\n",
+        );
+        let items = ["htop".to_string()];
+        let result = ZypperBackend.run_selected_update(&items, &mock).await;
+        assert!(
+            matches!(
+                result,
+                UpdateResult::Success {
+                    updated_count: 1,
+                    ..
+                }
+            ),
+            "Expected Success {{ updated_count: 1 }}, got {:?}",
             result
         );
     }
