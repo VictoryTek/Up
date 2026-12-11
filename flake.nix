@@ -3,13 +3,16 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
+    # Only for dev-shell tools too old in the main pin (see devShells.default).
+    nixpkgs-tools.url = "github:NixOS/nixpkgs/nixos-25.11";
     flake-utils.url = "github:numtide/flake-utils";
   };
 
-  outputs = { self, nixpkgs, flake-utils }:
+  outputs = { self, nixpkgs, nixpkgs-tools, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       let
         pkgs = import nixpkgs { inherit system; };
+        pkgsTools = import nixpkgs-tools { inherit system; };
 
         # crates.io now returns HTTP 403 for the legacy
         # `api/v1/crates/<name>/<version>/download` endpoint that this nixpkgs
@@ -106,6 +109,11 @@
             pkg-config
             meson
             ninja
+            # For the metainfo validation and security audit in scripts/preflight.sh.
+            appstream
+            # 25.05 ships cargo-audit 0.21, which cannot parse the advisory
+            # database (CVSS 4.0). Use `pkgs` once nixpkgs is bumped.
+            pkgsTools.cargo-audit
           ];
 
           buildInputs = with pkgs; [
