@@ -4,7 +4,6 @@ use gtk::glib;
 
 /// Present a "Reboot Now / Later" dialog attached to `parent`.
 /// Only calls `crate::reboot::reboot()` if the user chooses "Reboot Now".
-/// Follows the same `adw::AlertDialog` pattern used in `upgrade_page.rs`.
 pub fn show_reboot_dialog(parent: &impl gtk::prelude::IsA<gtk::Widget>) {
     let dialog = adw::AlertDialog::builder()
         .heading(gettext("Reboot Required"))

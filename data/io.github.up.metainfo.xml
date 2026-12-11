@@ -2,16 +2,13 @@
 <component type="desktop-application">
   <id>io.github.up</id>
   <name>Up</name>
-  <summary>Update and upgrade your Linux system</summary>
+  <summary>Update your VexOS system</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <description>
     <p>
-      Up is a modern system update and upgrade application for Linux.
-      It detects your OS package manager, Flatpak, Homebrew, and Nix,
-      and updates them all with a single click. It also supports
-      upgrading your distribution to the next major version with
-      guided prerequisite checks and one-click execution.
+      Up is a system update application for VexOS and NixOS. It updates
+      Nix, Flatpak and device firmware with a single click.
     </p>
   </description>
   <categories>

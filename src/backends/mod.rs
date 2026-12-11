@@ -1,9 +1,7 @@
 pub mod flatpak;
 pub mod fwupd;
-pub mod homebrew;
 mod names;
 pub mod nix;
-pub mod os_package_manager;
 
 use crate::executor::CommandExecutor;
 use log::info;
@@ -65,47 +63,17 @@ impl BackendError {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum BackendKind {
-    Apt,
-    Dnf,
-    Pacman,
-    Zypper,
     Flatpak,
-    Homebrew,
     Nix,
     Fwupd,
-    /// A dynamically-loaded plugin backend identified by its string ID.
-    Plugin(String),
-}
-
-impl BackendKind {
-    /// The identifier a plugin descriptor would use for this backend.
-    pub fn id(&self) -> &str {
-        match self {
-            Self::Apt => "apt",
-            Self::Dnf => "dnf",
-            Self::Pacman => "pacman",
-            Self::Zypper => "zypper",
-            Self::Flatpak => "flatpak",
-            Self::Homebrew => "homebrew",
-            Self::Nix => "nix",
-            Self::Fwupd => "fwupd",
-            Self::Plugin(id) => id,
-        }
-    }
 }
 
 impl fmt::Display for BackendKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Apt => write!(f, "APT"),
-            Self::Dnf => write!(f, "DNF"),
-            Self::Pacman => write!(f, "Pacman"),
-            Self::Zypper => write!(f, "Zypper"),
             Self::Flatpak => write!(f, "Flatpak"),
-            Self::Homebrew => write!(f, "Homebrew"),
             Self::Nix => write!(f, "Nix"),
             Self::Fwupd => write!(f, "Fwupd"),
-            Self::Plugin(id) => write!(f, "{}", id),
         }
     }
 }
@@ -130,7 +98,6 @@ pub enum UpdateResult {
         staged_count: usize,
     },
     Error(BackendError),
-    Skipped(String),
     /// The update was cancelled by the user before or during execution.
     Cancelled,
     /// The update tool exited with a "cache miss" code (exit 2 on VexOS).
@@ -186,7 +153,7 @@ pub trait Backend: Send + Sync {
     /// not supported or the command fails.
     ///
     /// The default implementation returns `None`.  Backends that can produce a
-    /// reliable estimate (APT, DNF, Zypper, Flatpak, fwupd) override this method.
+    /// reliable estimate (Flatpak, fwupd) override this method.
     ///
     /// This is called alongside `list_available()` on the background thread;
     /// failures are silent (treated as `None`).
@@ -255,16 +222,8 @@ pub trait Backend: Send + Sync {
 }
 
 /// Detect all available backends on the current system.
-///
-/// `disabled_plugins` holds plugin descriptor ids the user has turned off in
-/// the Plugin manager; matching descriptors are discovered but not registered.
-pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
+pub fn detect_backends() -> Vec<Arc<dyn Backend>> {
     let mut backends: Vec<Arc<dyn Backend>> = Vec::new();
-
-    // Detect OS package manager
-    if let Some(os_backend) = os_package_manager::detect() {
-        backends.push(os_backend);
-    }
 
     // Nix — placed before Flatpak so that row order matches execution order
     // (Nix runs privileged and is sorted ahead of unprivileged backends).
@@ -279,37 +238,9 @@ pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
         backends.push(Arc::new(flatpak::FlatpakBackend));
     }
 
-    // Homebrew
-    if homebrew::is_available() {
-        backends.push(Arc::new(homebrew::HomebrewBackend));
-    }
-
     // fwupd — firmware updates via LVFS; unprivileged (polkit handled by daemon)
     if fwupd::is_available() {
         backends.push(Arc::new(fwupd::FwupdBackend));
-    }
-
-    // Plugin backends — discovered from YAML descriptors in XDG data dirs
-    let plugins = crate::plugins::discovery::discover_plugins();
-    for descriptor in plugins {
-        // Skip plugins the user has disabled in the Plugin manager.
-        if disabled_plugins.iter().any(|id| id == &descriptor.id) {
-            info!("Plugin backend disabled by user: {}", descriptor.id);
-            continue;
-        }
-        // Skip plugins whose detection binary is not available
-        if which::which(&descriptor.detection.binary).is_err() {
-            continue;
-        }
-        // Skip plugins that duplicate a built-in backend
-        let is_builtin = backends.iter().any(|b| b.kind().id() == descriptor.id);
-        if is_builtin {
-            continue;
-        }
-        info!("Plugin backend detected: {}", descriptor.display_name);
-        backends.push(Arc::new(crate::plugins::backend::PluginBackend::new(
-            descriptor,
-        )));
     }
 
     for b in &backends {
@@ -321,21 +252,7 @@ pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendError, BackendKind};
-
-    #[test]
-    fn kind_id_matches_plugin_descriptor_ids() {
-        use BackendKind::*;
-        let ids: Vec<String> = [Apt, Dnf, Pacman, Zypper, Flatpak, Homebrew, Nix, Fwupd]
-            .iter()
-            .map(|k| k.id().to_string())
-            .collect();
-        assert_eq!(
-            ids,
-            ["apt", "dnf", "pacman", "zypper", "flatpak", "homebrew", "nix", "fwupd"]
-        );
-        assert_eq!(Plugin("apk".into()).id(), "apk");
-    }
+    use super::BackendError;
 
     #[test]
     fn from_string_classifies_on_first_line_only() {

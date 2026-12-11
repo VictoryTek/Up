@@ -128,7 +128,6 @@ pub mod test_utils {
     #[derive(Clone)]
     pub struct MockExecutor {
         responses: Arc<Mutex<VecDeque<Result<String, BackendError>>>>,
-        calls: Arc<Mutex<Vec<(String, Vec<String>)>>>,
     }
 
     impl MockExecutor {
@@ -137,16 +136,7 @@ pub mod test_utils {
         pub fn new(responses: Vec<Result<String, BackendError>>) -> Self {
             Self {
                 responses: Arc::new(Mutex::new(responses.into())),
-                calls: Arc::new(Mutex::new(Vec::new())),
             }
-        }
-
-        /// Returns the `(program, args)` of every call made so far, in order.
-        pub fn calls(&self) -> Vec<(String, Vec<String>)> {
-            self.calls
-                .lock()
-                .expect("MockExecutor mutex poisoned")
-                .clone()
         }
 
         /// Convenience: create with a single successful output string.
@@ -163,22 +153,12 @@ pub mod test_utils {
         }
 
         /// Convenience: create with a single probe response that carries usable
-        /// stdout together with an arbitrary exit code (e.g. dnf exit 100).
+        /// stdout together with an arbitrary exit code (e.g. fwupdmgr exit 2).
         pub fn with_probe(stdout: impl Into<String>, code: i32) -> Self {
             Self::new(vec![Err(BackendError::Exit {
                 code,
                 message: stdout.into(),
             })])
-        }
-
-        fn record(&self, program: &str, args: &[&str]) {
-            self.calls
-                .lock()
-                .expect("MockExecutor mutex poisoned")
-                .push((
-                    program.to_string(),
-                    args.iter().map(|s| s.to_string()).collect(),
-                ));
         }
 
         fn next_response(&self) -> Result<String, BackendError> {
@@ -193,21 +173,19 @@ pub mod test_utils {
     impl CommandExecutor for MockExecutor {
         fn run<'a>(
             &'a self,
-            program: &'a str,
-            args: &'a [&'a str],
+            _program: &'a str,
+            _args: &'a [&'a str],
         ) -> Pin<Box<dyn Future<Output = Result<String, BackendError>> + Send + 'a>> {
-            self.record(program, args);
             let response = self.next_response();
             Box::pin(async move { response })
         }
 
         fn probe<'a>(
             &'a self,
-            program: &'a str,
-            args: &'a [&'a str],
+            _program: &'a str,
+            _args: &'a [&'a str],
             _env: &'a [(&'a str, &'a str)],
         ) -> Pin<Box<dyn Future<Output = ProbeOutput> + Send + 'a>> {
-            self.record(program, args);
             let out = match self.next_response() {
                 Ok(stdout) => ProbeOutput {
                     stdout,

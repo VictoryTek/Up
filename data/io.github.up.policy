@@ -8,7 +8,7 @@
   <vendor_url>https://github.com/VictoryTek/Up</vendor_url>
   <icon_name>io.github.up</icon_name>
 
-  <!-- Update system packages (APT, DNF, Pacman, Zypper, Nix) -->
+  <!-- Update system packages (Nix) -->
   <action id="io.github.up.update.system">
     <description>Update system packages</description>
     <message>Up needs administrator privileges to update system packages.</message>
@@ -32,7 +32,7 @@
 
   <!--
     Actions used by the pkexec invocations in src/runner.rs and
-    src/upgrade/execute.rs. Matched by pkexec via the
+    src/backends/nix.rs. Matched by pkexec via the
     org.freedesktop.policykit.exec.path annotation below, not by an
     explicit action ID from the caller.
   -->
@@ -49,8 +49,8 @@
   </action>
 
   <action id="io.github.up.pkexec.upgrade">
-    <description>Upgrade the system distribution</description>
-    <message>Up needs administrator privileges to upgrade the system to a new release.</message>
+    <description>Rebuild the system with Nix</description>
+    <message>Up needs administrator privileges to update system packages.</message>
     <defaults>
       <allow_any>auth_admin</allow_any>
       <allow_inactive>auth_admin</allow_inactive>

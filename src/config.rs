@@ -1,22 +1,27 @@
 use crate::backends::BackendKind;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AppConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "known_backends")]
     pub skipped_backends: Vec<BackendKind>,
-    /// Plugin descriptor ids the user has disabled in the Plugin manager.
-    /// Discovered-but-disabled plugins are not registered as backends.
-    #[serde(default)]
-    pub disabled_plugins: Vec<String>,
     /// Warn before updating on battery below this charge percent; 0 turns it off.
     #[serde(default = "default_battery_warn_percent")]
     pub battery_warn_percent: u8,
     /// Warn before updating on a metered connection.
     #[serde(default = "default_warn_metered")]
     pub warn_metered: bool,
+}
+
+/// Drop entries naming a backend this version does not have, so a config saved
+/// by an older release still loads instead of resetting every setting.
+fn known_backends<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<BackendKind>, D::Error> {
+    Ok(Vec::<serde_json::Value>::deserialize(de)?
+        .into_iter()
+        .filter_map(|v| serde_json::from_value(v).ok())
+        .collect())
 }
 
 fn default_battery_warn_percent() -> u8 {
@@ -31,7 +36,6 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             skipped_backends: Vec::new(),
-            disabled_plugins: Vec::new(),
             battery_warn_percent: default_battery_warn_percent(),
             warn_metered: default_warn_metered(),
         }
@@ -97,6 +101,17 @@ mod tests {
     }
 
     #[test]
+    fn config_naming_removed_backends_keeps_other_settings() {
+        let cfg: AppConfig = serde_json::from_str(
+            r#"{"skipped_backends":["Apt","Homebrew",{"Plugin":"xbps"},"Flatpak"],
+                "disabled_plugins":["eopkg"],"battery_warn_percent":15}"#,
+        )
+        .unwrap();
+        assert_eq!(cfg.skipped_backends, vec![BackendKind::Flatpak]);
+        assert_eq!(cfg.battery_warn_percent, 15);
+    }
+
+    #[test]
     fn save_and_load_round_trip_preserves_skipped_backends() {
         let tmp = std::env::temp_dir().join(format!(
             "up-config-test-{}-{}",
@@ -112,8 +127,7 @@ mod tests {
         }
 
         let config = AppConfig {
-            skipped_backends: vec![BackendKind::Apt, BackendKind::Plugin("xbps".into())],
-            disabled_plugins: vec!["eopkg".into(), "swupd".into()],
+            skipped_backends: vec![BackendKind::Flatpak, BackendKind::Fwupd],
             battery_warn_percent: 15,
             warn_metered: false,
         };
@@ -121,7 +135,6 @@ mod tests {
 
         let loaded = load_config();
         assert_eq!(loaded.skipped_backends, config.skipped_backends);
-        assert_eq!(loaded.disabled_plugins, config.disabled_plugins);
         assert_eq!(loaded.battery_warn_percent, 15);
         assert!(!loaded.warn_metered);
 

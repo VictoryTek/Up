@@ -5,15 +5,14 @@ mod battery;
 mod changelog;
 mod config;
 mod disk;
+mod distro;
 mod executor;
 mod orchestrator;
-mod plugins;
 mod progress;
 mod reboot;
 mod runner;
 mod runtime;
 mod ui;
-mod upgrade;
 
 use app::UpApplication;
 
