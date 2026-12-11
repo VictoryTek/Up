@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.up</id>
   <name>Up</name>
-  <summary>Update your VexOS system</summary>
+  <summary>Update your VexOS or NixOS system</summary>
   <metadata_license>CC0-1.0</metadata_license>
   <project_license>GPL-3.0-or-later</project_license>
   <description>

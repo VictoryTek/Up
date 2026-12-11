@@ -1,6 +1,6 @@
 [Desktop Entry]
 Name=Up
-Comment=Update your VexOS system
+Comment=Update your VexOS or NixOS system
 Exec=up
 Icon=io.github.up
 Terminal=false

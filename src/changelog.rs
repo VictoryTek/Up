@@ -8,7 +8,7 @@ use tokio::time::{timeout, Duration};
 pub fn supports_changelog(kind: &BackendKind) -> bool {
     match kind {
         BackendKind::Nix => crate::backends::nix::supports_lock_changelog(),
-        _ => true,
+        BackendKind::Flatpak | BackendKind::Fwupd => true,
     }
 }
 

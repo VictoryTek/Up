@@ -48,6 +48,8 @@
     <annotate key="org.freedesktop.policykit.exec.allow_gui">true</annotate>
   </action>
 
+  <!-- The ".upgrade" ID is kept for existing polkit rules; src/backends/nix.rs
+       still matches it through "pkexec env". -->
   <action id="io.github.up.pkexec.upgrade">
     <description>Rebuild the system with Nix</description>
     <message>Up needs administrator privileges to update system packages.</message>
