@@ -234,6 +234,104 @@ pub(crate) fn parse_nix_build_items(output: &str) -> Vec<String> {
     items
 }
 
+/// Kernel source builds (`linux-<version>[-rc<n>]`) that a `nix build --dry-run`
+/// says would happen locally. Same rule as `HEAVY_BUILD_REGEX` in VexOS's
+/// `vexos-update`: module aggregates and other local builds do not count.
+fn heavy_builds(output: &str) -> Vec<String> {
+    let mut in_build_list = false;
+    let mut kernels = Vec::new();
+    for line in output.lines() {
+        if line.trim_end().ends_with("will be built:") {
+            in_build_list = true;
+        } else if let Some(path) = line.trim().strip_prefix("/nix/store/") {
+            let name = path.split_once('-').map(|(_, n)| n).unwrap_or(path);
+            let name = name.strip_suffix(".drv").unwrap_or(name);
+            if in_build_list && is_kernel_name(name) {
+                kernels.push(name.to_string());
+            }
+        } else {
+            in_build_list = false;
+        }
+    }
+    kernels
+}
+
+fn is_kernel_name(name: &str) -> bool {
+    let Some(version) = name.strip_prefix("linux-") else {
+        return false;
+    };
+    let (version, rc) = match version.split_once("-rc") {
+        Some((version, rc)) => (version, Some(rc)),
+        None => (version, None),
+    };
+    version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && rc.is_none_or(|rc| !rc.is_empty() && rc.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// True when updating the flake inputs would no longer need a local kernel
+/// build, i.e. `vexos-update` would stop reporting a cache miss.
+///
+/// Runs unprivileged and leaves `/etc/nixos` untouched: the updated lock goes
+/// to Up's cache directory and the system closure is only dry-built.
+pub(crate) async fn vexos_cache_ready(runner: &dyn CommandExecutor) -> Result<bool, String> {
+    // `git+file`, as vexos-update uses: only tracked files reach the Nix store.
+    const FLAKE: &str = "git+file:///etc/nixos";
+
+    let variant = resolve_nixos_flake_attr()?;
+    let cache_dir = crate::config::cache_dir();
+    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
+    let lock = cache_dir.join("vexos-recheck.lock");
+    let lock_arg = lock.to_string_lossy();
+
+    let update = runner
+        .probe(
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "--option",
+                "tarball-ttl",
+                "0",
+                "flake",
+                "update",
+                "--flake",
+                FLAKE,
+                "--output-lock-file",
+                &lock_arg,
+            ],
+            &[],
+        )
+        .await;
+    if !update.ok() {
+        return Err(update.stderr.trim().to_string());
+    }
+
+    let target = format!("{FLAKE}#nixosConfigurations.\"{variant}\".config.system.build.toplevel");
+    let build = runner
+        .probe(
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "build",
+                "--dry-run",
+                &target,
+                "--reference-lock-file",
+                &lock_arg,
+                "--no-write-lock-file",
+            ],
+            &[],
+        )
+        .await;
+    let _ = std::fs::remove_file(&lock);
+    if !build.ok() {
+        return Err(build.stderr.trim().to_string());
+    }
+
+    Ok(heavy_builds(&build.stderr).is_empty())
+}
+
 /// A flake input whose locked revision differs between two `flake.lock` files.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct InputDelta {
@@ -967,7 +1065,7 @@ pub(crate) fn count_nix_freed_paths(output: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message,
+        count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message, heavy_builds,
         is_determinate_nix, is_nixos, parse_configuration_names, parse_nix_build_items,
         upgrade_available_in_output, validate_flake_attr, NixBackend,
     };
@@ -978,6 +1076,34 @@ mod tests {
     /// a race condition where parallel threads read the wrong HOME value.
     static HOME_ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+    #[test]
+    fn heavy_builds_finds_kernel_in_dry_run_output() {
+        let output = "these 3 derivations will be built:\n\
+            \x20 /nix/store/abc-linux-7.1.5.drv\n\
+            \x20 /nix/store/def-linux-7.1.5-modules.drv\n\
+            \x20 /nix/store/ghi-nvidia-x11-580.1.drv\n\
+            these 1 paths will be fetched (1.0 MiB download):\n\
+            \x20 /nix/store/jkl-linux-6.12.1\n";
+        assert_eq!(heavy_builds(output), vec!["linux-7.1.5".to_string()]);
+    }
+
+    #[test]
+    fn heavy_builds_handles_single_derivation_and_release_candidate() {
+        let output = "this derivation will be built:\n  /nix/store/abc-linux-6.14-rc1.drv\n";
+        assert_eq!(heavy_builds(output), vec!["linux-6.14-rc1".to_string()]);
+    }
+
+    #[test]
+    fn heavy_builds_ignores_fetched_and_non_kernel_builds() {
+        let output = "these 2 derivations will be built:\n\
+            \x20 /nix/store/abc-linux-headers-7.1.drv\n\
+            \x20 /nix/store/def-system-path.drv\n\
+            this path will be fetched (1.0 MiB download):\n\
+            \x20 /nix/store/ghi-linux-7.1.5\n";
+        assert!(heavy_builds(output).is_empty());
+        assert!(heavy_builds("").is_empty());
+    }
 
     #[test]
     fn upgrade_available_in_output_detects_upgrade() {

@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, BufWriter, Write};
 use std::path::PathBuf;
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 pub struct AppConfig {
     #[serde(default)]
     pub skipped_backends: Vec<BackendKind>,
@@ -11,6 +11,42 @@ pub struct AppConfig {
     /// Discovered-but-disabled plugins are not registered as backends.
     #[serde(default)]
     pub disabled_plugins: Vec<String>,
+    /// Warn before updating on battery below this charge percent; 0 turns it off.
+    #[serde(default = "default_battery_warn_percent")]
+    pub battery_warn_percent: u8,
+    /// Warn before updating on a metered connection.
+    #[serde(default = "default_warn_metered")]
+    pub warn_metered: bool,
+}
+
+fn default_battery_warn_percent() -> u8 {
+    40
+}
+
+fn default_warn_metered() -> bool {
+    true
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            skipped_backends: Vec::new(),
+            disabled_plugins: Vec::new(),
+            battery_warn_percent: default_battery_warn_percent(),
+            warn_metered: default_warn_metered(),
+        }
+    }
+}
+
+/// Returns `$XDG_CACHE_HOME/up` (fallback: `$HOME/.cache/up`).
+pub fn cache_dir() -> PathBuf {
+    std::env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
+                .join(".cache")
+        })
+        .join("up")
 }
 
 /// Returns the path to the config JSON file, honoring XDG_CONFIG_HOME.
@@ -62,6 +98,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn config_without_warning_settings_gets_defaults() {
+        let cfg: AppConfig = serde_json::from_str(r#"{"skipped_backends":[]}"#).unwrap();
+        assert_eq!(cfg.battery_warn_percent, 40);
+        assert!(cfg.warn_metered);
+        let fresh = AppConfig::default();
+        assert_eq!(fresh.battery_warn_percent, 40);
+        assert!(fresh.warn_metered);
+    }
+
+    #[test]
     fn save_and_load_round_trip_preserves_skipped_backends() {
         let tmp = std::env::temp_dir().join(format!(
             "up-config-test-{}-{}",
@@ -79,12 +125,16 @@ mod tests {
         let config = AppConfig {
             skipped_backends: vec![BackendKind::Apt, BackendKind::Plugin("xbps".into())],
             disabled_plugins: vec!["eopkg".into(), "swupd".into()],
+            battery_warn_percent: 15,
+            warn_metered: false,
         };
         save_config(&config).expect("save_config should succeed");
 
         let loaded = load_config();
         assert_eq!(loaded.skipped_backends, config.skipped_backends);
         assert_eq!(loaded.disabled_plugins, config.disabled_plugins);
+        assert_eq!(loaded.battery_warn_percent, 15);
+        assert!(!loaded.warn_metered);
 
         let _ = std::fs::remove_dir_all(&tmp);
         // SAFETY: same single-threaded context as the set_var above.
