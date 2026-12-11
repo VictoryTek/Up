@@ -588,6 +588,7 @@ impl UpWindow {
 
                         let mut auth_started = false;
                         let mut has_error = false;
+                        let mut reboot_pending = false;
                         let mut self_updated = false;
                         let mut nix_log_lines: Vec<String> = Vec::new();
 
@@ -662,6 +663,7 @@ impl UpWindow {
                                     );
                                     has_error |= outcome.is_error;
                                     self_updated |= outcome.is_self_update;
+                                    reboot_pending |= outcome.is_staged;
                                     let finished = finished_backends.get() + 1;
                                     finished_backends.set(finished);
                                     let total = total_backends.get();
@@ -709,6 +711,11 @@ impl UpWindow {
                                 "Update finished with errors \u{2014} see the log below",
                             ));
                             status_label.add_css_class("failed");
+                        } else if reboot_pending {
+                            status_label.set_label(&gettext(
+                                "\u{2713} Update complete \u{2014} reboot to finish",
+                            ));
+                            status_label.add_css_class("done");
                         } else if remaining > 0 {
                             status_label.set_label(&gettext("\u{2713} Update complete"));
                             status_label.add_css_class("done");
@@ -1251,6 +1258,7 @@ fn spawn_cleanup(
 struct BackendFinishedOutcome {
     is_error: bool,
     is_self_update: bool,
+    is_staged: bool,
 }
 
 /// Apply a `BackendFinished` result to its update row, surface the VexOS
@@ -1296,6 +1304,7 @@ fn apply_backend_finished(
                 } => {
                     row.set_packages(&[]);
                     row.set_status_staged(*updated_count, *staged_count);
+                    outcome.is_staged = true;
                 }
                 UpdateResult::Error(msg) => {
                     row.set_status_error(&msg.to_string(), &log_panel.backend_tail(kind, 200));
