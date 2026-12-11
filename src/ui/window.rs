@@ -1,4 +1,5 @@
 use crate::backends::{Backend, BackendKind, UpdateResult};
+use crate::ui::cache_recheck::CacheRecheck;
 use crate::ui::log_panel::LogPanel;
 use crate::ui::update_row::UpdateRow;
 use crate::ui::upgrade_page::UpgradePage;
@@ -405,6 +406,7 @@ impl UpWindow {
         let bypass_battery: Rc<Cell<bool>> = Rc::new(Cell::new(false));
         let cancel_handle: Rc<RefCell<Option<crate::orchestrator::CancelHandle>>> =
             Rc::new(RefCell::new(None));
+        let recheck = CacheRecheck::new(log_panel.clone(), updating.clone());
 
         cancel_button.connect_clicked(glib::clone!(
             #[strong]
@@ -447,12 +449,15 @@ impl UpWindow {
             cancel_button,
             #[strong]
             cancel_handle,
+            #[strong]
+            recheck,
             move |button| {
+                let config = crate::config::load_config();
                 let monitor = gio::NetworkMonitor::default();
-                if monitor.is_network_metered() && !bypass_metered.get() {
+                if config.warn_metered && monitor.is_network_metered() && !bypass_metered.get() {
                     let dialog = adw::AlertDialog::new(
-                        Some("Metered Connection"),
-                        Some("You are on a metered connection. Downloading updates may use significant data.\n\nContinue anyway?"),
+                        Some(&gettext("Metered Connection")),
+                        Some(&gettext("You are on a metered connection. Downloading updates may use significant data.\n\nContinue anyway?")),
                     );
                     dialog.add_response("cancel", &gettext("Cancel"));
                     dialog.add_response("update", &gettext("Update Anyway"));
@@ -477,12 +482,13 @@ impl UpWindow {
                 // Battery check
                 if !bypass_battery.get() {
                     if let Some(bat) = crate::battery::read_battery() {
-                        if bat.discharging && bat.capacity < 40 {
-                            let msg = format!(
-                                "Battery is at {}% and discharging. Updates may be interrupted if the device shuts down. Continue anyway?",
-                                bat.capacity
+                        if crate::battery::needs_warning(&bat, config.battery_warn_percent) {
+                            let msg = gettext("Battery is at {}% and discharging. Updates may be interrupted if the device shuts down. Continue anyway?")
+                                .replace("{}", &bat.capacity.to_string());
+                            let dialog = adw::AlertDialog::new(
+                                Some(&gettext("Low Battery")),
+                                Some(&msg),
                             );
-                            let dialog = adw::AlertDialog::new(Some("Low Battery"), Some(&msg));
                             dialog.add_response("cancel", &gettext("Cancel"));
                             dialog.add_response("update", &gettext("Update Anyway"));
                             dialog.set_default_response(Some("cancel"));
@@ -578,6 +584,8 @@ impl UpWindow {
                     cancel_button,
                     #[strong]
                     cancel_handle,
+                    #[strong]
+                    recheck,
                     async move {
                         use crate::orchestrator::{OrchestratorEvent, UpdateOrchestrator};
 
@@ -656,7 +664,7 @@ impl UpWindow {
                                         &kind,
                                         &result,
                                         &rows,
-                                        &log_panel,
+                                        &recheck,
                                         &status_label,
                                         &button,
                                         &nix_log_lines,
@@ -961,6 +969,8 @@ impl UpWindow {
             })
         };
 
+        recheck.set_run_checks(run_checks.clone());
+
         // Spawn backend detection off the GTK thread.
         {
             let (detect_tx, detect_rx) = async_channel::unbounded::<Vec<Arc<dyn Backend>>>();
@@ -990,6 +1000,8 @@ impl UpWindow {
                 status_label,
                 #[weak]
                 restart_banner,
+                #[strong]
+                recheck,
                 async move {
                     if let Ok(new_backends) = detect_rx.recv().await {
                         // Remove placeholder
@@ -1012,6 +1024,7 @@ impl UpWindow {
                                 let updating_retry = updating.clone();
                                 let update_button_retry = update_button.clone();
                                 let restart_banner_retry = restart_banner.clone();
+                                let recheck_retry = recheck.clone();
                                 let row = UpdateRow::new(
                                     backend.as_ref(),
                                     initial_skipped,
@@ -1067,6 +1080,7 @@ impl UpWindow {
                                         let update_button_spawn = update_button_retry.clone();
                                         let status_label_spawn = status_label_retry.clone();
                                         let restart_banner_spawn = restart_banner_retry.clone();
+                                        let recheck_spawn = recheck_retry.clone();
                                         glib::spawn_future_local(async move {
                                             let mut nix_log_lines: Vec<String> = Vec::new();
                                             while let Ok(event) = event_rx.recv().await {
@@ -1100,7 +1114,7 @@ impl UpWindow {
                                                             &k,
                                                             &result,
                                                             &rows_spawn,
-                                                            &log_panel_spawn,
+                                                            &recheck_spawn,
                                                             &status_label_spawn,
                                                             &update_button_spawn,
                                                             &nix_log_lines,
@@ -1253,6 +1267,14 @@ fn spawn_cleanup(
     });
 }
 
+/// True when the update was applied now, not merely held or staged.
+fn is_updated(result: &UpdateResult) -> bool {
+    matches!(
+        result,
+        UpdateResult::Success { .. } | UpdateResult::SuccessWithSelfUpdate { .. }
+    )
+}
+
 /// Flags folded back into a caller's own loop state by [`apply_backend_finished`].
 #[derive(Default)]
 struct BackendFinishedOutcome {
@@ -1262,7 +1284,7 @@ struct BackendFinishedOutcome {
 }
 
 /// Apply a `BackendFinished` result to its update row, surface the VexOS
-/// cache-block dialog when the update is on hold.
+/// cache-block dialog and start the hourly recheck when the update is on hold.
 ///
 /// Shared by the "Update All" event loop and the per-row retry loop so that a
 /// new [`UpdateResult`] variant only needs handling in one place. The caller
@@ -1272,11 +1294,19 @@ fn apply_backend_finished(
     kind: &BackendKind,
     result: &UpdateResult,
     rows: &Rc<RefCell<Vec<(BackendKind, UpdateRow)>>>,
-    log_panel: &LogPanel,
+    recheck: &CacheRecheck,
     status_label: &gtk::Label,
     dialog_anchor: &gtk::Button,
     nix_log_lines: &[String],
 ) -> BackendFinishedOutcome {
+    let log_panel = recheck.log_panel();
+    if *kind == BackendKind::Nix {
+        match result {
+            UpdateResult::CacheMiss => recheck.start(),
+            result if is_updated(result) => recheck.stop(),
+            _ => {}
+        }
+    }
     let mut outcome = BackendFinishedOutcome::default();
     let mut show_cache_dialog = false;
     {
@@ -1313,7 +1343,9 @@ fn apply_backend_finished(
                 UpdateResult::Skipped(msg) => row.set_status_skipped(msg),
                 UpdateResult::Cancelled => row.set_status_skipped(&gettext("Cancelled")),
                 UpdateResult::CacheMiss => {
-                    row.set_status_skipped(&gettext("Binary cache syncing, try again later"));
+                    row.set_status_skipped(&gettext(
+                        "Binary cache syncing \u{2014} Up checks again every hour",
+                    ));
                     show_cache_dialog = true;
                 }
             }
@@ -1329,7 +1361,7 @@ fn apply_backend_finished(
                 #[strong]
                 rows,
                 #[strong]
-                log_panel,
+                recheck,
                 #[strong]
                 status_label,
                 #[strong]
@@ -1337,7 +1369,7 @@ fn apply_backend_finished(
                 move || spawn_cache_bypass(
                     crate::backends::nix::CacheBypassMode::Deploy,
                     rows.clone(),
-                    log_panel.clone(),
+                    recheck.clone(),
                     status_label.clone(),
                     dialog_anchor.clone(),
                 )
@@ -1346,7 +1378,7 @@ fn apply_backend_finished(
                 #[strong]
                 rows,
                 #[strong]
-                log_panel,
+                recheck,
                 #[strong]
                 status_label,
                 #[strong]
@@ -1354,7 +1386,7 @@ fn apply_backend_finished(
                 move || spawn_cache_bypass(
                     crate::backends::nix::CacheBypassMode::UpdateAll,
                     rows.clone(),
-                    log_panel.clone(),
+                    recheck.clone(),
                     status_label.clone(),
                     dialog_anchor.clone(),
                 )
@@ -1394,21 +1426,26 @@ fn maybe_warn_low_space(banner: &adw::Banner, needed: Option<u64>) {
 /// Runs a VexOS cache-bypass command (`just deploy` / `just update-all`)
 /// chosen from the cache-block dialog, reporting progress on the existing
 /// Nix row and log panel. `button` is disabled while the bypass command
-/// runs and re-enabled once it finishes.
+/// runs and re-enabled once it finishes. The cache recheck is paused for the
+/// run and resumed unless "update all" succeeded: "deploy" leaves the update
+/// held back.
 fn spawn_cache_bypass(
     mode: crate::backends::nix::CacheBypassMode,
     rows: Rc<RefCell<Vec<(BackendKind, UpdateRow)>>>,
-    log_panel: LogPanel,
+    recheck: CacheRecheck,
     status_label: gtk::Label,
     button: gtk::Button,
 ) {
     use crate::orchestrator::{run_cache_bypass, OrchestratorEvent};
 
+    let log_panel = recheck.log_panel().clone();
+    recheck.stop();
     button.set_sensitive(false);
     let (event_tx, event_rx) = async_channel::unbounded::<OrchestratorEvent>();
     run_cache_bypass(mode, event_tx);
 
     glib::spawn_future_local(async move {
+        let mut updated = false;
         while let Ok(event) = event_rx.recv().await {
             match event {
                 OrchestratorEvent::AuthStarted => {
@@ -1420,6 +1457,7 @@ fn spawn_cache_bypass(
                 OrchestratorEvent::AuthFailed(e) => {
                     log_panel.append_line(&gettext("Authentication failed: {}").replace("{}", &e));
                     button.set_sensitive(true);
+                    recheck.start();
                     return;
                 }
                 OrchestratorEvent::BackendStarted(kind) => {
@@ -1432,6 +1470,7 @@ fn spawn_cache_bypass(
                     log_panel.append_line(&format!("[{kind}] {line}"));
                 }
                 OrchestratorEvent::BackendFinished(kind, result) => {
+                    updated = is_updated(&result);
                     let rows_borrowed = rows.borrow();
                     if let Some((_, row)) = rows_borrowed.iter().find(|(k, _)| *k == kind) {
                         match &result {
@@ -1484,6 +1523,9 @@ fn spawn_cache_bypass(
                 OrchestratorEvent::BackendProgress(_) => {}
                 OrchestratorEvent::AllFinished => break,
             }
+        }
+        if !(updated && mode == crate::backends::nix::CacheBypassMode::UpdateAll) {
+            recheck.start();
         }
         button.set_sensitive(true);
     });

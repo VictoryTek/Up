@@ -7,3 +7,5 @@ src/ui/upgrade_page.rs
 src/ui/log_panel.rs
 src/ui/preferences_dialog.rs
 src/ui/reboot_dialog.rs
+src/ui/cache_block_dialog.rs
+src/ui/cache_recheck.rs

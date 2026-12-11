@@ -8,6 +8,12 @@ pub struct BatteryState {
     pub discharging: bool,
 }
 
+/// True when updating should be confirmed first: discharging and below
+/// `threshold` percent. A threshold of 0 never warns.
+pub fn needs_warning(battery: &BatteryState, threshold: u8) -> bool {
+    battery.discharging && battery.capacity < threshold
+}
+
 /// Returns Some(BatteryState) if a battery is present; None on desktops/VMs/errors.
 pub fn read_battery() -> Option<BatteryState> {
     let entries = fs::read_dir("/sys/class/power_supply").ok()?;
@@ -29,4 +35,28 @@ pub fn read_battery() -> Option<BatteryState> {
         });
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn battery(capacity: u8, discharging: bool) -> BatteryState {
+        BatteryState {
+            capacity,
+            discharging,
+        }
+    }
+
+    #[test]
+    fn warns_only_below_threshold_while_discharging() {
+        assert!(needs_warning(&battery(39, true), 40));
+        assert!(!needs_warning(&battery(40, true), 40));
+        assert!(!needs_warning(&battery(5, false), 40));
+    }
+
+    #[test]
+    fn zero_threshold_disables_warning() {
+        assert!(!needs_warning(&battery(0, true), 0));
+    }
 }

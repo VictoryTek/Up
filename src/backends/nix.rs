@@ -2,6 +2,8 @@ use crate::backends::names::is_valid_package_name;
 use crate::backends::{Backend, BackendError, BackendKind, UpdateResult};
 use crate::executor::CommandExecutor;
 use std::future::Future;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 pub fn is_available() -> bool {
@@ -232,6 +234,186 @@ pub(crate) fn parse_nix_build_items(output: &str) -> Vec<String> {
         }
     }
     items
+}
+
+/// Kernel source builds (`linux-<version>[-rc<n>]`) that a `nix build --dry-run`
+/// says would happen locally. Same rule as `HEAVY_BUILD_REGEX` in VexOS's
+/// `vexos-update`: module aggregates and other local builds do not count.
+fn heavy_builds(output: &str) -> Vec<String> {
+    let mut in_build_list = false;
+    let mut kernels = Vec::new();
+    for line in output.lines() {
+        if line.trim_end().ends_with("will be built:") {
+            in_build_list = true;
+        } else if let Some(path) = line.trim().strip_prefix("/nix/store/") {
+            let name = path.split_once('-').map(|(_, n)| n).unwrap_or(path);
+            let name = name.strip_suffix(".drv").unwrap_or(name);
+            if in_build_list && is_kernel_name(name) {
+                kernels.push(name.to_string());
+            }
+        } else {
+            in_build_list = false;
+        }
+    }
+    kernels
+}
+
+fn is_kernel_name(name: &str) -> bool {
+    let Some(version) = name.strip_prefix("linux-") else {
+        return false;
+    };
+    let (version, rc) = match version.split_once("-rc") {
+        Some((version, rc)) => (version, Some(rc)),
+        None => (version, None),
+    };
+    version.starts_with(|c: char| c.is_ascii_digit())
+        && version.chars().all(|c| c.is_ascii_digit() || c == '.')
+        && rc.is_none_or(|rc| !rc.is_empty() && rc.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// VexOS password overrides: tracked, but readable by root only. They set
+/// nothing but a password hash, so they cannot change which kernel is built.
+const ROOT_ONLY_OVERRIDES: [&str; 2] = ["user-override.nix", "stateless-user-override.nix"];
+
+/// Stands in for an unreadable override, and keeps NixOS from rejecting a
+/// configuration in which no user appears able to log in.
+const OVERRIDE_STAND_IN: &str = "{ users.allowNoPasswordLogin = true; }\n";
+
+/// Copy the files git tracks in `source` into the existing directory `dest`:
+/// what `git+file://<source>` would read, without untracked files such as
+/// `secrets/`. Symlinks stay symlinks, so their targets are not copied.
+///
+/// `/etc/nixos` belongs to root, and Nix refuses to open another user's
+/// repository, so the recheck evaluates this copy instead.
+async fn snapshot_tracked_files(
+    runner: &dyn CommandExecutor,
+    source: &Path,
+    dest: &Path,
+) -> Result<(), String> {
+    let source_str = source.to_string_lossy();
+    let safe_directory = format!("safe.directory={source_str}");
+    let listing = runner
+        .probe(
+            "git",
+            &["-c", &safe_directory, "-C", &source_str, "ls-files", "-z"],
+            &[],
+        )
+        .await;
+    if !listing.ok() {
+        return Err(listing.stderr.trim().to_string());
+    }
+
+    for name in listing.stdout.split('\0').filter(|n| !n.is_empty()) {
+        // The index can still list files under a directory that has since been
+        // replaced by a symlink; following it could copy untracked files.
+        let through_symlink = Path::new(name)
+            .ancestors()
+            .skip(1)
+            .any(|dir| !dir.as_os_str().is_empty() && source.join(dir).is_symlink());
+        if through_symlink {
+            continue;
+        }
+        let target = dest.join(name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        match copy_entry(&source.join(name), &target) {
+            Ok(()) => {}
+            // Tracked but deleted from the working tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e)
+                if e.kind() == std::io::ErrorKind::PermissionDenied
+                    && ROOT_ONLY_OVERRIDES.contains(&name) =>
+            {
+                std::fs::write(&target, OVERRIDE_STAND_IN).map_err(|e| e.to_string())?;
+            }
+            Err(e) => return Err(format!("Failed to copy {name}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn copy_entry(source: &Path, target: &Path) -> std::io::Result<()> {
+    if std::fs::symlink_metadata(source)?.is_symlink() {
+        std::os::unix::fs::symlink(std::fs::read_link(source)?, target)
+    } else {
+        std::fs::copy(source, target).map(|_| ())
+    }
+}
+
+/// A new directory only this user can read, removed on drop.
+struct PrivateTempDir(PathBuf);
+
+impl PrivateTempDir {
+    fn create() -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("up-vexos-recheck-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// True when updating the flake inputs would no longer need a local kernel
+/// build, i.e. `vexos-update` would stop reporting a cache miss.
+///
+/// Runs unprivileged and leaves `/etc/nixos` untouched: a temporary copy has
+/// its inputs updated and its system closure dry-built.
+pub(crate) async fn vexos_cache_ready(runner: &dyn CommandExecutor) -> Result<bool, String> {
+    let variant = resolve_nixos_flake_attr()?;
+    let snapshot = PrivateTempDir::create().map_err(|e| e.to_string())?;
+    snapshot_tracked_files(runner, Path::new("/etc/nixos"), &snapshot.0).await?;
+    let flake = format!("path:{}", snapshot.0.display());
+
+    let update = runner
+        .probe(
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "--option",
+                "tarball-ttl",
+                "0",
+                "flake",
+                "update",
+                "--flake",
+                &flake,
+            ],
+            &[],
+        )
+        .await;
+    if !update.ok() {
+        return Err(update.stderr.trim().to_string());
+    }
+
+    let target = format!("{flake}#nixosConfigurations.\"{variant}\".config.system.build.toplevel");
+    let build = runner
+        .probe(
+            "nix",
+            &[
+                "--extra-experimental-features",
+                "nix-command flakes",
+                "build",
+                "--dry-run",
+                &target,
+            ],
+            &[],
+        )
+        .await;
+    if !build.ok() {
+        return Err(build.stderr.trim().to_string());
+    }
+
+    Ok(heavy_builds(&build.stderr).is_empty())
 }
 
 /// A flake input whose locked revision differs between two `flake.lock` files.
@@ -967,9 +1149,9 @@ pub(crate) fn count_nix_freed_paths(output: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message,
+        count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message, heavy_builds,
         is_determinate_nix, is_nixos, parse_configuration_names, parse_nix_build_items,
-        upgrade_available_in_output, validate_flake_attr, NixBackend,
+        snapshot_tracked_files, upgrade_available_in_output, validate_flake_attr, NixBackend,
     };
     use crate::backends::{Backend, UpdateResult};
     use crate::executor::test_utils::MockExecutor;
@@ -978,6 +1160,117 @@ mod tests {
     /// a race condition where parallel threads read the wrong HOME value.
     static HOME_ENV_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
         std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
+
+    #[test]
+    fn heavy_builds_finds_kernel_in_dry_run_output() {
+        let output = "these 3 derivations will be built:\n\
+            \x20 /nix/store/abc-linux-7.1.5.drv\n\
+            \x20 /nix/store/def-linux-7.1.5-modules.drv\n\
+            \x20 /nix/store/ghi-nvidia-x11-580.1.drv\n\
+            these 1 paths will be fetched (1.0 MiB download):\n\
+            \x20 /nix/store/jkl-linux-6.12.1\n";
+        assert_eq!(heavy_builds(output), vec!["linux-7.1.5".to_string()]);
+    }
+
+    #[test]
+    fn heavy_builds_handles_single_derivation_and_release_candidate() {
+        let output = "this derivation will be built:\n  /nix/store/abc-linux-6.14-rc1.drv\n";
+        assert_eq!(heavy_builds(output), vec!["linux-6.14-rc1".to_string()]);
+    }
+
+    #[test]
+    fn heavy_builds_ignores_fetched_and_non_kernel_builds() {
+        let output = "these 2 derivations will be built:\n\
+            \x20 /nix/store/abc-linux-headers-7.1.drv\n\
+            \x20 /nix/store/def-system-path.drv\n\
+            this path will be fetched (1.0 MiB download):\n\
+            \x20 /nix/store/ghi-linux-7.1.5\n";
+        assert!(heavy_builds(output).is_empty());
+        assert!(heavy_builds("").is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_copies_only_git_tracked_files() {
+        let root = std::env::temp_dir().join(format!("up-snapshot-test-{}", std::process::id()));
+        let (source, dest) = (root.join("source"), root.join("dest"));
+        std::fs::create_dir_all(source.join("modules")).unwrap();
+        std::fs::create_dir_all(source.join("secrets")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("flake.nix"), "flake").unwrap();
+        std::fs::write(source.join("modules/a.nix"), "module").unwrap();
+        std::fs::write(source.join("secrets/key"), "secret").unwrap();
+        // git also lists tracked files that were deleted from the working tree.
+        let runner = MockExecutor::with_output("flake.nix\0modules/a.nix\0deleted.nix\0");
+
+        snapshot_tracked_files(&runner, &source, &dest)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dest.join("flake.nix")).unwrap(),
+            "flake"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("modules/a.nix")).unwrap(),
+            "module"
+        );
+        assert!(!dest.join("secrets").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn snapshot_keeps_symlinks_and_stubs_unreadable_password_override() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = std::env::temp_dir().join(format!("up-snapshot-perm-{}", std::process::id()));
+        let (source, dest) = (root.join("source"), root.join("dest"));
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("untracked-secret"), "secret").unwrap();
+        std::os::unix::fs::symlink("untracked-secret", source.join("link.nix")).unwrap();
+        let hidden = source.join("user-override.nix");
+        std::fs::write(&hidden, "hash").unwrap();
+        std::fs::set_permissions(&hidden, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Root reads the file anyway; the stand-in cannot be exercised then.
+        let unreadable = std::fs::read(&hidden).is_err();
+        let runner = MockExecutor::with_output("link.nix\0user-override.nix\0");
+
+        snapshot_tracked_files(&runner, &source, &dest)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_link(dest.join("link.nix")).unwrap(),
+            std::path::Path::new("untracked-secret")
+        );
+        assert!(!dest.join("untracked-secret").exists());
+        if unreadable {
+            assert_eq!(
+                std::fs::read_to_string(dest.join("user-override.nix")).unwrap(),
+                "{ users.allowNoPasswordLogin = true; }\n"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn snapshot_does_not_copy_through_a_symlinked_directory() {
+        let root = std::env::temp_dir().join(format!("up-snapshot-dir-{}", std::process::id()));
+        let (source, dest) = (root.join("source"), root.join("dest"));
+        std::fs::create_dir_all(source.join("secrets")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("secrets/key"), "secret").unwrap();
+        // `modules/key` is still in git's index, but `modules` became a symlink.
+        std::os::unix::fs::symlink("secrets", source.join("modules")).unwrap();
+        let runner = MockExecutor::with_output("modules/key\0");
+
+        snapshot_tracked_files(&runner, &source, &dest)
+            .await
+            .unwrap();
+
+        assert!(!dest.join("modules/key").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn upgrade_available_in_output_detects_upgrade() {

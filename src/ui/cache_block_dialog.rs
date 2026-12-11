@@ -4,21 +4,23 @@ use gettextrs::gettext;
 /// Present the VexOS cache-block dialog. `details` is the extracted
 /// VEXOS_CACHE_BLOCK explanation (already newline-joined, prefix-stripped).
 /// `on_deploy` / `on_update_all` are invoked when the user picks the
-/// respective bypass option. Choosing "Wait" closes the window containing
-/// `parent`, which quits Up since it holds no other `Application` reference.
+/// respective bypass option. Choosing "Wait" only closes the dialog.
 pub fn show_cache_block_dialog(
-    parent: &(impl gtk::prelude::IsA<gtk::Widget> + Clone),
+    parent: &impl gtk::prelude::IsA<gtk::Widget>,
     details: &str,
     on_deploy: impl Fn() + 'static,
     on_update_all: impl Fn() + 'static,
 ) {
     let body = format!(
-        "{}\n\n{}",
+        "{}\n\n{}\n\n{}",
         gettext(
             "VexOS paused this update because some packages require a local \
              source build that Hydra's binary cache has not finished yet."
         ),
-        details
+        details,
+        gettext(
+            "While Up is open, it checks again every hour and tells you when the update is ready."
+        )
     );
 
     let dialog = adw::AlertDialog::builder()
@@ -34,17 +36,10 @@ pub fn show_cache_block_dialog(
     dialog.set_default_response(Some("wait"));
     dialog.set_close_response("wait");
 
-    let parent_widget = parent.clone().upcast::<gtk::Widget>();
     dialog.connect_response(None, move |_dialog, response| match response {
         "deploy" => on_deploy(),
         "update-all" => on_update_all(),
-        _ => {
-            if let Some(root) = parent_widget.root() {
-                if let Some(window) = root.downcast_ref::<gtk::Window>() {
-                    window.close();
-                }
-            }
-        }
+        _ => {}
     });
 
     dialog.present(Some(parent));

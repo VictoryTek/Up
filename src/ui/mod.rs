@@ -1,4 +1,5 @@
 pub mod cache_block_dialog;
+pub mod cache_recheck;
 pub mod log_panel;
 pub mod preferences_dialog;
 pub mod reboot_dialog;

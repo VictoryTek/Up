@@ -19,7 +19,8 @@ A modern Linux system update & upgrade application built with Rust, GTK4, and li
 - **Selective updates** — pick individual packages (APT, DNF, Zypper, Flatpak, Homebrew) or flake inputs (flake-based NixOS, not VexOS) from lists of up to 50, or skip a whole source
 - **"What's new"** changelogs and an estimated update size, where the source provides them
 - **Clean Up** — removes unused packages and old data, per source
-- **Warnings** before updating on a metered connection or low battery
+- **Warnings** before updating on a metered connection or low battery (battery threshold and metered warning set in **Preferences**)
+- **VexOS cache recheck** — after a binary cache miss, Up checks hourly while open and notifies you when the update is ready
 - **Background check** — `up --check` sends a desktop notification about pending updates
 
 ### Upgrade Mode
