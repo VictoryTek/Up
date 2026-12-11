@@ -56,6 +56,8 @@
             glib
             # gtk4 provides gtk4-update-icon-cache used in postInstall
             gtk4
+            # msgfmt generates the desktop entry in postInstall
+            gettext
           ];
 
           buildInputs = with pkgs; [
@@ -73,8 +75,9 @@
           '';
 
           postInstall = ''
-            install -Dm644 data/io.github.up.desktop \
-              $out/share/applications/io.github.up.desktop
+            mkdir -p $out/share/applications
+            msgfmt --desktop --template=data/io.github.up.desktop.in -d po \
+              -o $out/share/applications/io.github.up.desktop
             install -Dm644 data/io.github.up.metainfo.xml \
               $out/share/metainfo/io.github.up.metainfo.xml
             install -Dm644 data/io.github.up.policy \
@@ -109,6 +112,8 @@
             pkg-config
             meson
             ninja
+            # msgfmt generates the desktop entry in scripts/preflight.sh.
+            gettext
             # For the metainfo validation and security audit in scripts/preflight.sh.
             appstream
             # 25.05 ships cargo-audit 0.21, which cannot parse the advisory

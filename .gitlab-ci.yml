@@ -30,6 +30,7 @@ native-build:
         cmake
         ninja-build
         desktop-file-utils
+        gettext
         appstream
         curl
         ca-certificates
@@ -48,7 +49,8 @@ native-build:
     - echo "--- Step 4: Tests ---"
     - cargo test
     - echo "--- Step 5: Validate desktop entry ---"
-    - desktop-file-validate data/io.github.up.desktop
+    - msgfmt --desktop --template=data/io.github.up.desktop.in -d po -o /tmp/io.github.up.desktop
+    - desktop-file-validate /tmp/io.github.up.desktop
     - echo "--- Step 6: Validate AppStream metainfo ---"
     - appstreamcli validate --no-net data/io.github.up.metainfo.xml
 

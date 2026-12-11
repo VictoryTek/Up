@@ -43,7 +43,8 @@ jobs:
             pkg-config \
             cmake \
             ninja-build \
-            desktop-file-utils
+            desktop-file-utils \
+            gettext
 
       - name: Run cargo fmt check
         run: cargo fmt --check
@@ -58,7 +59,9 @@ jobs:
         run: cargo test
 
       - name: Validate desktop file
-        run: desktop-file-validate data/io.github.up.desktop
+        run: |
+          msgfmt --desktop --template=data/io.github.up.desktop.in -d po -o /tmp/io.github.up.desktop
+          desktop-file-validate /tmp/io.github.up.desktop
 
       - name: Validate AppStream metadata
         run: |

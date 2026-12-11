@@ -1,6 +1,6 @@
 [Desktop Entry]
-_Name=Up
-_Comment=Update and upgrade your Linux system
+Name=Up
+Comment=Update and upgrade your Linux system
 Exec=up
 Icon=io.github.up
 Terminal=false
