@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 /// Clone freely; [`cancel`][CancelHandle::cancel] is safe to call from any
 /// thread including the GTK main thread.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct CancelHandle {
     cancelled: Arc<AtomicBool>,
     shell_slot: Arc<Mutex<Option<Arc<tokio::sync::Mutex<PrivilegedShell>>>>>,
@@ -19,7 +18,6 @@ pub struct CancelHandle {
     cancel_notify: Arc<tokio::sync::Notify>,
 }
 
-#[allow(dead_code)]
 impl CancelHandle {
     /// Signal the orchestrator to stop after the current backend finishes.
     ///
@@ -40,11 +38,6 @@ impl CancelHandle {
                 shell_arc.lock().await.close().await;
             }
         }));
-    }
-
-    /// Returns `true` if [`cancel`][CancelHandle::cancel] has been called.
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
     }
 }
 

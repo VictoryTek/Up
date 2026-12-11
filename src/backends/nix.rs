@@ -203,33 +203,13 @@ pub(crate) fn resolve_nixos_flake_attr() -> Result<String, String> {
     }
 }
 
-/// Parse the combined stdout+stderr output of Nix build commands to count how
-/// many store paths were actually built or fetched.
-///
-/// Nix emits lines of the form:
-///   "these N derivations will be built:"
-///   "these N paths will be fetched (X MiB download, Y MiB unpacked):"
-///
-/// These lines are only present when real work is done. When the system is
-/// already up to date they are absent, so this function correctly returns 0.
-///
-/// Defined in terms of `parse_nix_build_items` so the count and the item
-/// list can never disagree. No longer called from `run_update` (which now
-/// derives `updated_count` directly from `parse_nix_build_items(&output).len()`
-/// alongside `updated_items`); kept for its unit tests and as the documented
-/// counting behavior.
-#[allow(dead_code)]
-pub(crate) fn count_nix_store_operations(output: &str) -> usize {
-    parse_nix_build_items(output).len()
-}
-
 /// Parse the combined stdout+stderr output of Nix build commands to extract
 /// human-readable names of the store paths that were actually built or
 /// fetched.
 ///
-/// Scans for the same header lines matched by `count_nix_store_operations`
+/// Scans for the header lines
 /// ("these N derivations will be built:" / "these N paths will be fetched
-/// ...:"), then collects the indented `/nix/store/...` path lines that
+/// ...:", absent when the system is already up to date), then collects the indented `/nix/store/...` path lines that
 /// follow each header, stripping the `/nix/store/<hash>-` prefix and `.drv`
 /// suffix to produce a readable name (e.g. `firefox-128.0`).
 pub(crate) fn parse_nix_build_items(output: &str) -> Vec<String> {
@@ -977,9 +957,9 @@ pub(crate) fn count_nix_freed_paths(output: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        count_determinate_upgraded, count_nix_store_operations, diff_lock_nodes,
-        extract_cache_block_message, is_determinate_nix, is_nixos, parse_configuration_names,
-        parse_nix_build_items, upgrade_available_in_output, validate_flake_attr, NixBackend,
+        count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message,
+        is_determinate_nix, is_nixos, parse_configuration_names, parse_nix_build_items,
+        upgrade_available_in_output, validate_flake_attr, NixBackend,
     };
     use crate::backends::{Backend, UpdateResult};
     use crate::executor::test_utils::MockExecutor;
@@ -1016,7 +996,7 @@ mod tests {
 
     #[test]
     fn test_count_nix_store_ops_zero() {
-        assert_eq!(count_nix_store_operations("nothing to do"), 0);
+        assert_eq!(parse_nix_build_items("nothing to do").len(), 0);
     }
 
     #[test]
@@ -1025,7 +1005,7 @@ mod tests {
              /nix/store/aaa-foo-1.0.drv\n  \
              /nix/store/bbb-bar-2.0.drv\n  \
              /nix/store/ccc-baz-3.0.drv\n";
-        assert_eq!(count_nix_store_operations(output), 3);
+        assert_eq!(parse_nix_build_items(output).len(), 3);
     }
 
     #[test]
@@ -1036,7 +1016,7 @@ mod tests {
              /nix/store/ccc-baz-3.0\n  \
              /nix/store/ddd-qux-4.0\n  \
              /nix/store/eee-quux-5.0\n";
-        assert_eq!(count_nix_store_operations(output), 5);
+        assert_eq!(parse_nix_build_items(output).len(), 5);
     }
 
     #[test]
@@ -1050,7 +1030,7 @@ mod tests {
              /nix/store/eee-quux-5.0\n  \
              /nix/store/fff-corge-6.0\n  \
              /nix/store/ggg-grault-7.0\n";
-        assert_eq!(count_nix_store_operations(output), 7);
+        assert_eq!(parse_nix_build_items(output).len(), 7);
     }
 
     #[test]

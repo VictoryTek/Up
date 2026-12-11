@@ -87,15 +87,10 @@ impl Backend for FlatpakBackend {
                             t.starts_with(|c: char| c.is_ascii_digit()) && t.contains(crate::APP_ID)
                         });
 
-                    // SECURITY: GitHub-direct self-update has been removed. Downloading and
-                    // installing a Flatpak bundle without GPG/checksum verification is not
-                    // acceptable. When Up is distributed via Flathub, `flatpak update -y` above
-                    // handles self-updates via OSTree with full signature verification. A
-                    // GitHub-direct path should only be re-added with minisign or GPG verification
-                    // of the downloaded bundle against a key pinned in the source code.
-                    let github_self_updated = false;
-
-                    if updated_self || github_self_updated {
+                    // SECURITY: self-update goes through `flatpak update` only
+                    // (OSTree signature checks). Never add a direct bundle download
+                    // without verifying it against a key pinned in the source.
+                    if updated_self {
                         UpdateResult::SuccessWithSelfUpdate {
                             updated_count: items.len(),
                             updated_items: items,

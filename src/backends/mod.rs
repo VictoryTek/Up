@@ -25,18 +25,6 @@ pub enum BackendError {
     /// The command was spawned but exited with a non-zero status code.
     #[error("Command failed (exit {code}): {message}")]
     Exit { code: i32, message: String },
-    /// Output from the command could not be parsed.
-    #[error("Failed to parse command output: {0}")]
-    #[allow(dead_code)]
-    Parse(String),
-    /// A network operation failed.
-    #[error("Network error: {0}")]
-    #[allow(dead_code)]
-    Network(String),
-    /// The update was cancelled by the user.
-    #[error("Update cancelled by user")]
-    #[allow(dead_code)]
-    Cancelled,
 }
 
 impl BackendError {
@@ -142,7 +130,6 @@ pub enum UpdateResult {
         staged_count: usize,
     },
     Error(BackendError),
-    #[allow(dead_code)]
     Skipped(String),
     /// The update was cancelled by the user before or during execution.
     Cancelled,
@@ -213,7 +200,6 @@ pub trait Backend: Send + Sync {
 
     /// Whether this backend supports a cleanup / maintenance operation.
     /// Default: false. Override to true in backends that implement run_cleanup.
-    #[allow(dead_code)]
     fn supports_cleanup(&self) -> bool {
         false
     }
@@ -222,7 +208,6 @@ pub trait Backend: Send + Sync {
     /// through `runner`. Returns UpdateResult where `updated_count` is the number
     /// of packages removed (0 = already clean).
     /// Default: no-op, returns Success { updated_count: 0 }.
-    #[allow(dead_code)]
     fn run_cleanup<'a>(
         &'a self,
         runner: &'a dyn CommandExecutor,
