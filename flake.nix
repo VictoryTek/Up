@@ -109,7 +109,7 @@
             pkg-config
             meson
             ninja
-            # appstreamcli and cargo-audit: scripts/preflight.sh steps 6 and 7.
+            # For the metainfo validation and security audit in scripts/preflight.sh.
             appstream
             # 25.05 ships cargo-audit 0.21, which cannot parse the advisory
             # database (CVSS 4.0). Use `pkgs` once nixpkgs is bumped.
