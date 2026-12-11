@@ -101,7 +101,9 @@ impl Backend for FwupdBackend {
 
             if staged_count > 0 {
                 UpdateResult::SuccessStagedForReboot {
-                    updated_count,
+                    // Released fwupd prints the success line for staged
+                    // installs too.
+                    updated_count: updated_count.saturating_sub(staged_count),
                     staged_count,
                 }
             } else {
@@ -220,8 +222,8 @@ fn count_fwupd_staged(json_text: &str) -> usize {
 /// Count the number of firmware devices that were successfully updated from
 /// the combined stdout+stderr of `fwupdmgr update`.
 ///
-/// fwupdmgr emits "Successfully installed firmware" per device update.
-/// Updates staged for a reboot are counted by [`count_fwupd_staged`] instead.
+/// Released fwupdmgr emits "Successfully installed firmware" per device update,
+/// including updates staged for a reboot (see [`count_fwupd_staged`]).
 pub(crate) fn count_fwupd_updated(output: &str) -> usize {
     output
         .lines()
@@ -378,6 +380,25 @@ mod tests {
                 UpdateResult::SuccessStagedForReboot {
                     updated_count: 0,
                     staged_count: 2,
+                }
+            ),
+            "got {result:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn staged_firmware_is_not_also_counted_as_updated() {
+        // Released fwupd prints the success line for staged installs too.
+        let output = "Successfully installed firmware\n";
+        let devices = r#"{"Devices":[{"Name":"System Firmware","UpdateState":4}]}"#;
+        let mock = MockExecutor::new(vec![Ok(output.into()), Ok(devices.into())]);
+        let result = FwupdBackend.run_update(&mock).await;
+        assert!(
+            matches!(
+                result,
+                UpdateResult::SuccessStagedForReboot {
+                    updated_count: 0,
+                    staged_count: 1,
                 }
             ),
             "got {result:?}"
