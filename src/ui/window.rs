@@ -1201,7 +1201,8 @@ fn spawn_cleanup(
                 }
                 OrchestratorEvent::BackendFinished(kind, result) => match &result {
                     UpdateResult::Success { updated_count, .. }
-                    | UpdateResult::SuccessWithSelfUpdate { updated_count, .. } => {
+                    | UpdateResult::SuccessWithSelfUpdate { updated_count, .. }
+                    | UpdateResult::SuccessStagedForReboot { updated_count, .. } => {
                         log_panel.append_line(&format!(
                             "[{kind}] {}",
                             gettext("Cleanup finished ({} removed)")
@@ -1288,6 +1289,13 @@ fn apply_backend_finished(
                     row.set_packages(updated_items);
                     row.set_status_success(*updated_count);
                     outcome.is_self_update = true;
+                }
+                UpdateResult::SuccessStagedForReboot {
+                    updated_count,
+                    staged_count,
+                } => {
+                    row.set_packages(&[]);
+                    row.set_status_staged(*updated_count, *staged_count);
                 }
                 UpdateResult::Error(msg) => {
                     row.set_status_error(&msg.to_string(), &log_panel.backend_tail(kind, 200));
@@ -1432,6 +1440,14 @@ fn spawn_cache_bypass(
                             } => {
                                 row.set_packages(updated_items);
                                 row.set_status_success(*updated_count);
+                                status_label.set_label(&gettext("Update complete."));
+                            }
+                            UpdateResult::SuccessStagedForReboot {
+                                updated_count,
+                                staged_count,
+                            } => {
+                                row.set_packages(&[]);
+                                row.set_status_staged(*updated_count, *staged_count);
                                 status_label.set_label(&gettext("Update complete."));
                             }
                             UpdateResult::Error(msg) => {
