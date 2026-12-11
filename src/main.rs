@@ -1,8 +1,8 @@
 mod app;
 mod backends;
+mod background_check;
 mod battery;
 mod changelog;
-mod check;
 mod config;
 mod disk;
 mod executor;
@@ -39,7 +39,7 @@ fn main() -> gtk::glib::ExitCode {
     init_gettext();
 
     if std::env::args().any(|a| a == "--check") {
-        check::run_check();
+        background_check::run_check();
         return gtk::glib::ExitCode::SUCCESS;
     }
 

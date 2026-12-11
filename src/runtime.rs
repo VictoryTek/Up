@@ -11,3 +11,11 @@ pub fn runtime() -> &'static tokio::runtime::Runtime {
             .expect("Failed to build Tokio runtime")
     })
 }
+
+/// Spawns `fut` on the shared runtime without waiting for it.
+pub fn spawn_background<F>(fut: F)
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    drop(runtime().spawn(fut));
+}

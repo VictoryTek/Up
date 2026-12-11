@@ -21,12 +21,6 @@ impl PluginBackend {
         Self { descriptor }
     }
 
-    /// Get the plugin ID.
-    #[allow(dead_code)]
-    pub fn id(&self) -> &str {
-        &self.descriptor.id
-    }
-
     /// Run a plugin command, routing through `pkexec` (with any declared
     /// `environment` applied via `env`) when the plugin needs root.
     async fn run_command(

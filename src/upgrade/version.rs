@@ -313,32 +313,6 @@ pub fn next_nixos_channel(version_id: &str) -> Option<String> {
     Some(format!("nixos-{}.{:02}", ny, nm))
 }
 
-/// Validates that a hostname contains only characters safe for use as a NixOS
-/// flake output attribute (`[a-zA-Z0-9\-_.]`).
-///
-/// This mirrors the identical guard in `src/backends/nix.rs`. Both upgrade
-/// paths that embed a hostname in `/etc/nixos#<hostname>` must apply this
-/// check before constructing the flake reference.
-#[allow(dead_code)]
-fn validate_hostname(hostname: &str) -> Result<&str, String> {
-    if hostname.is_empty() {
-        return Err("hostname is empty".to_string());
-    }
-    if hostname.len() > 253 {
-        return Err(format!(
-            "hostname is too long ({} chars, max 253)",
-            hostname.len()
-        ));
-    }
-    if !hostname
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
-        return Err(format!("Invalid hostname: {:?}", hostname));
-    }
-    Ok(hostname)
-}
-
 fn check_nixos_upgrade(current_version_id: &str) -> UpgradeAvailability {
     let Some(next_channel) = next_nixos_channel(current_version_id) else {
         return UpgradeAvailability::Unknown("Could not parse current NixOS version".to_string());
@@ -361,7 +335,7 @@ fn check_nixos_upgrade(current_version_id: &str) -> UpgradeAvailability {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_upgrade_available, next_nixos_channel, next_opensuse_leap_version, validate_hostname,
+        check_upgrade_available, next_nixos_channel, next_opensuse_leap_version,
         UpgradeAvailability,
     };
     use crate::upgrade::detect::DistroInfo;
@@ -432,38 +406,5 @@ mod tests {
         assert_eq!(next_opensuse_leap_version("invalid"), None);
         assert_eq!(next_opensuse_leap_version(""), None);
         assert_eq!(next_opensuse_leap_version("15"), None);
-    }
-
-    #[test]
-    fn validate_hostname_rejects_dangerous_input() {
-        // Empty
-        assert!(validate_hostname("").is_err());
-        // Too long (254 chars)
-        assert!(validate_hostname(&"a".repeat(254)).is_err());
-        // '#' splits the Nix flake attribute path
-        assert!(validate_hostname("host#evil").is_err());
-        // '?' is parsed as a Nix flake URL query parameter
-        assert!(validate_hostname("host?url=override").is_err());
-        // Space is not valid in a flake attr path
-        assert!(validate_hostname("my host").is_err());
-        // NUL byte
-        assert!(validate_hostname("host\x00name").is_err());
-        // Newline
-        assert!(validate_hostname("host\nmalicious").is_err());
-        // Shell metacharacters (defense in depth)
-        assert!(validate_hostname("host;id").is_err());
-    }
-
-    #[test]
-    fn validate_hostname_accepts_valid_input() {
-        assert!(validate_hostname("nixos").is_ok());
-        assert!(validate_hostname("my-server").is_ok());
-        assert!(validate_hostname("server1.local").is_ok());
-        assert!(validate_hostname("MY_SERVER_42").is_ok());
-        // Underscore is common in NixOS hostnames
-        assert!(validate_hostname("my_host").is_ok());
-        assert!(validate_hostname("a").is_ok());
-        // Exactly 253 chars — boundary must pass
-        assert!(validate_hostname(&"a".repeat(253)).is_ok());
     }
 }

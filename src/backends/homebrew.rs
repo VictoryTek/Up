@@ -1,3 +1,4 @@
+use crate::backends::names::is_valid_package_name;
 use crate::backends::{Backend, BackendError, BackendKind, UpdateResult};
 use crate::executor::CommandExecutor;
 use std::future::Future;
@@ -96,12 +97,7 @@ impl Backend for HomebrewBackend {
         Box::pin(async move {
             // Validate: formula names must not contain shell-unsafe characters.
             for formula in items {
-                if formula.is_empty()
-                    || formula.len() > 255
-                    || formula.chars().any(|c| {
-                        !(c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.' || c == '/')
-                    })
-                {
+                if !is_valid_package_name(formula, &['+', '@', '/']) {
                     return UpdateResult::Error(BackendError::from_string(format!(
                         "Invalid formula name: {:?}",
                         formula

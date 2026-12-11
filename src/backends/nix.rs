@@ -1,3 +1,4 @@
+use crate::backends::names::is_valid_package_name;
 use crate::backends::{Backend, BackendError, BackendKind, UpdateResult};
 use crate::executor::CommandExecutor;
 use std::future::Future;
@@ -62,6 +63,21 @@ fn is_vexos() -> bool {
     std::path::Path::new("/etc/nixos/vexos-variant").exists()
 }
 
+/// PATH for root commands on NixOS: `pkexec` resets PATH to a minimal set that
+/// leaves out the NixOS tool directories.
+pub(crate) const NIXOS_ROOT_PATH_ENV: &str =
+    "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin";
+
+/// Run a chained shell script as root with the NixOS PATH restored.
+async fn run_nixos_root_script(
+    runner: &dyn CommandExecutor,
+    script: &str,
+) -> Result<String, BackendError> {
+    runner
+        .run("pkexec", &["env", NIXOS_ROOT_PATH_ENV, "sh", "-c", script])
+        .await
+}
+
 /// Validates that a string is safe to use as a NixOS flake output attribute.
 /// Only ASCII alphanumeric, hyphen, underscore, and dot are permitted.
 fn validate_flake_attr(name: &str) -> Result<String, String> {
@@ -74,10 +90,7 @@ fn validate_flake_attr(name: &str) -> Result<String, String> {
             name.len()
         ));
     }
-    if !name
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_' || c == '.')
-    {
+    if !is_valid_package_name(name, &[]) {
         return Err(format!("Invalid flake attribute name: {:?}", name));
     }
     Ok(name.to_string())
@@ -187,35 +200,15 @@ pub(crate) fn resolve_nixos_flake_attr() -> Result<String, String> {
     }
 }
 
-/// Parse the combined stdout+stderr output of Nix build commands to count how
-/// many store paths were actually built or fetched.
-///
-/// Nix emits lines of the form:
-///   "these N derivations will be built:"
-///   "these N paths will be fetched (X MiB download, Y MiB unpacked):"
-///
-/// These lines are only present when real work is done. When the system is
-/// already up to date they are absent, so this function correctly returns 0.
-///
-/// Defined in terms of `parse_nix_build_items` so the count and the item
-/// list can never disagree. No longer called from `run_update` (which now
-/// derives `updated_count` directly from `parse_nix_build_items(&output).len()`
-/// alongside `updated_items`); kept for its unit tests and as the documented
-/// counting behavior.
-#[allow(dead_code)]
-pub(crate) fn count_nix_store_operations(output: &str) -> usize {
-    parse_nix_build_items(output).len()
-}
-
 /// Parse the combined stdout+stderr output of Nix build commands to extract
 /// human-readable names of the store paths that were actually built or
 /// fetched.
 ///
-/// Scans for the same header lines matched by `count_nix_store_operations`
-/// ("these N derivations will be built:" / "these N paths will be fetched
-/// ...:"), then collects the indented `/nix/store/...` path lines that
-/// follow each header, stripping the `/nix/store/<hash>-` prefix and `.drv`
-/// suffix to produce a readable name (e.g. `firefox-128.0`).
+/// Scans for the header lines ("these N derivations will be built:" /
+/// "these N paths will be fetched ...:"), which are absent when the system is
+/// already up to date, then collects the indented `/nix/store/...` path lines
+/// that follow each header, stripping the `/nix/store/<hash>-` prefix and
+/// `.drv` suffix to produce a readable name (e.g. `firefox-128.0`).
 pub(crate) fn parse_nix_build_items(output: &str) -> Vec<String> {
     let mut items = Vec::new();
     let mut in_list = false;
@@ -631,17 +624,16 @@ impl Backend for NixBackend {
                     // but configs are "vexos-nvidia", "vexos-intel", "vexos-vm").
                     if is_vexos() {
                         // VexOS path: single wrapper script handles everything internally.
-                        // pkexec resets PATH, so we restore the NixOS binary paths
-                        // explicitly via `env PATH=...` before invoking sh.
                         match runner
                             .run(
                                 "pkexec",
                                 &[
                                     "env",
-                                    "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                                    "sh",
-                                    "-c",
-                                    "stdbuf -oL -eL vexos-update",
+                                    NIXOS_ROOT_PATH_ENV,
+                                    "stdbuf",
+                                    "-oL",
+                                    "-eL",
+                                    "vexos-update",
                                 ],
                             )
                             .await
@@ -663,8 +655,6 @@ impl Backend for NixBackend {
                             Err(e) => return UpdateResult::Error(BackendError::from_string(e)),
                         };
                         // Single pkexec invocation so polkit only prompts once.
-                        // pkexec resets PATH, so we restore the NixOS binary paths
-                        // explicitly via `env PATH=...` before invoking sh.
                         // config_name is validated by validate_flake_attr (ASCII
                         // alphanumeric / hyphen / underscore / dot only), so it is
                         // safe to interpolate into the shell command string.
@@ -676,44 +666,26 @@ impl Backend for NixBackend {
                          nixos-rebuild switch --flake /etc/nixos#{} --refresh --print-build-logs",
                             config_name
                         );
-                        match runner
-                        .run(
-                            "pkexec",
-                            &[
-                                "env",
-                                "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                                "sh",
-                                "-c",
-                                &cmd,
-                            ],
-                        )
-                        .await
-                    {
-                        Ok(output) => {
-                            let items = parse_nix_build_items(&output);
-                            UpdateResult::Success {
-                                updated_count: items.len(),
-                                updated_items: items,
+                        match run_nixos_root_script(runner, &cmd).await {
+                            Ok(output) => {
+                                let items = parse_nix_build_items(&output);
+                                UpdateResult::Success {
+                                    updated_count: items.len(),
+                                    updated_items: items,
+                                }
                             }
+                            Err(e) => UpdateResult::Error(e),
                         }
-                        Err(e) => UpdateResult::Error(e),
-                    }
                     }
                 } else {
                     // Legacy NixOS channels: single pkexec so polkit only prompts once.
-                    match runner
-                        .run(
-                            "pkexec",
-                            &[
-                                "env",
-                                "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                                "sh",
-                                "-c",
-                                "stdbuf -oL -eL nix-channel --update && \
+                    match run_nixos_root_script(
+                        runner,
+                        "stdbuf -oL -eL nix-channel --update && \
                                  stdbuf -oL -eL nixos-rebuild switch --print-build-logs",
-                            ],
-                        )
-                        .await {
+                    )
+                    .await
+                    {
                         Ok(output) => {
                             let items = parse_nix_build_items(&output);
                             UpdateResult::Success {
@@ -910,19 +882,7 @@ impl Backend for NixBackend {
                  nixos-rebuild switch --flake /etc/nixos#{} --refresh --print-build-logs",
                 inputs_str, config_name
             );
-            match runner
-                .run(
-                    "pkexec",
-                    &[
-                        "env",
-                        "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                        "sh",
-                        "-c",
-                        &cmd,
-                    ],
-                )
-                .await
-            {
+            match run_nixos_root_script(runner, &cmd).await {
                 Ok(output) => {
                     let items = parse_nix_build_items(&output);
                     UpdateResult::Success {
@@ -953,8 +913,7 @@ impl CacheBypassMode {
     }
 }
 
-/// Run `just deploy` / `just update-all` in `/etc/nixos` as root, via the
-/// same pkexec + PATH-restoration pattern used for `vexos-update`.
+/// Run `just deploy` / `just update-all` in `/etc/nixos` as root.
 pub(crate) async fn run_cache_bypass(
     mode: CacheBypassMode,
     runner: &dyn CommandExecutor,
@@ -963,19 +922,7 @@ pub(crate) async fn run_cache_bypass(
         "cd /etc/nixos && stdbuf -oL -eL just {}",
         mode.just_recipe()
     );
-    match runner
-        .run(
-            "pkexec",
-            &[
-                "env",
-                "PATH=/run/current-system/sw/bin:/run/wrappers/bin:/nix/var/nix/profiles/default/bin",
-                "sh",
-                "-c",
-                &cmd,
-            ],
-        )
-        .await
-    {
+    match run_nixos_root_script(runner, &cmd).await {
         Ok(output) => {
             let items = parse_nix_build_items(&output);
             UpdateResult::Success {
@@ -1020,9 +967,9 @@ pub(crate) fn count_nix_freed_paths(output: &str) -> usize {
 #[cfg(test)]
 mod tests {
     use super::{
-        count_determinate_upgraded, count_nix_store_operations, diff_lock_nodes,
-        extract_cache_block_message, is_determinate_nix, is_nixos, parse_configuration_names,
-        parse_nix_build_items, upgrade_available_in_output, validate_flake_attr, NixBackend,
+        count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message,
+        is_determinate_nix, is_nixos, parse_configuration_names, parse_nix_build_items,
+        upgrade_available_in_output, validate_flake_attr, NixBackend,
     };
     use crate::backends::{Backend, UpdateResult};
     use crate::executor::test_utils::MockExecutor;
@@ -1058,32 +1005,32 @@ mod tests {
     }
 
     #[test]
-    fn test_count_nix_store_ops_zero() {
-        assert_eq!(count_nix_store_operations("nothing to do"), 0);
+    fn test_parse_nix_build_items_zero() {
+        assert_eq!(parse_nix_build_items("nothing to do").len(), 0);
     }
 
     #[test]
-    fn test_count_nix_store_ops_build_only() {
+    fn test_parse_nix_build_items_build_only() {
         let output = "these 3 derivations will be built:\n  \
              /nix/store/aaa-foo-1.0.drv\n  \
              /nix/store/bbb-bar-2.0.drv\n  \
              /nix/store/ccc-baz-3.0.drv\n";
-        assert_eq!(count_nix_store_operations(output), 3);
+        assert_eq!(parse_nix_build_items(output).len(), 3);
     }
 
     #[test]
-    fn test_count_nix_store_ops_fetch_only() {
+    fn test_parse_nix_build_items_fetch_only() {
         let output = "these 5 paths will be fetched (10 MiB download, 50 MiB unpacked):\n  \
              /nix/store/aaa-foo-1.0\n  \
              /nix/store/bbb-bar-2.0\n  \
              /nix/store/ccc-baz-3.0\n  \
              /nix/store/ddd-qux-4.0\n  \
              /nix/store/eee-quux-5.0\n";
-        assert_eq!(count_nix_store_operations(output), 5);
+        assert_eq!(parse_nix_build_items(output).len(), 5);
     }
 
     #[test]
-    fn test_count_nix_store_ops_build_and_fetch() {
+    fn test_parse_nix_build_items_build_and_fetch() {
         let output = "these 2 derivations will be built:\n  \
              /nix/store/aaa-foo-1.0.drv\n  \
              /nix/store/bbb-bar-2.0.drv\n\
@@ -1093,7 +1040,7 @@ mod tests {
              /nix/store/eee-quux-5.0\n  \
              /nix/store/fff-corge-6.0\n  \
              /nix/store/ggg-grault-7.0\n";
-        assert_eq!(count_nix_store_operations(output), 7);
+        assert_eq!(parse_nix_build_items(output).len(), 7);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 use crate::backends::{Backend, BackendKind, UpdateResult};
 use crate::progress::ProgressTracker;
 use crate::runner::{BackendEvent, CommandRunner, PrivilegedShell};
-use std::future::Future;
+use crate::runtime::spawn_background;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -10,7 +10,6 @@ use std::sync::{Arc, Mutex};
 /// Clone freely; [`cancel`][CancelHandle::cancel] is safe to call from any
 /// thread including the GTK main thread.
 #[derive(Clone)]
-#[allow(dead_code)]
 pub struct CancelHandle {
     cancelled: Arc<AtomicBool>,
     shell_slot: Arc<Mutex<Option<Arc<tokio::sync::Mutex<PrivilegedShell>>>>>,
@@ -19,7 +18,6 @@ pub struct CancelHandle {
     cancel_notify: Arc<tokio::sync::Notify>,
 }
 
-#[allow(dead_code)]
 impl CancelHandle {
     /// Signal the orchestrator to stop after the current backend finishes.
     ///
@@ -40,11 +38,6 @@ impl CancelHandle {
                 shell_arc.lock().await.close().await;
             }
         }));
-    }
-
-    /// Returns `true` if [`cancel`][CancelHandle::cancel] has been called.
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
     }
 }
 
@@ -87,7 +80,7 @@ impl UpdateOrchestrator {
         Self { backends }
     }
 
-    /// Spawn the update work on a background OS thread and stream
+    /// Spawn the update work on the shared runtime and stream
     /// [`OrchestratorEvent`] messages to `tx` in arrival order.
     ///
     /// The caller (GTK main thread) should receive from the matching receiver
@@ -105,7 +98,7 @@ impl UpdateOrchestrator {
             cancel_notify: cancel_notify.clone(),
         };
 
-        spawn_background(move || async move {
+        spawn_background(async move {
             let any_needs_root = backends.iter().any(|(b, _)| b.needs_root());
 
             // --- Authentication phase ---
@@ -229,7 +222,7 @@ pub fn run_cache_bypass(
     mode: crate::backends::nix::CacheBypassMode,
     tx: async_channel::Sender<OrchestratorEvent>,
 ) {
-    spawn_background(move || async move {
+    spawn_background(async move {
         let _ = tx.send(OrchestratorEvent::AuthStarted).await;
         let shell = match PrivilegedShell::new().await {
             Ok(s) => Arc::new(tokio::sync::Mutex::new(s)),
@@ -266,16 +259,6 @@ pub fn run_cache_bypass(
     });
 }
 
-/// Spawns a background OS thread with a single-threaded Tokio runtime and
-/// drives the provided async closure to completion on it.
-fn spawn_background<F, Fut>(f: F)
-where
-    F: FnOnce() -> Fut + Send + 'static,
-    Fut: Future<Output = ()> + Send + 'static,
-{
-    drop(crate::runtime::runtime().spawn(f()));
-}
-
 /// Drives the cleanup/maintenance sequence for a set of backends, sending
 /// progress events to the UI via an [`async_channel`].  Reuses [`OrchestratorEvent`].
 pub struct CleanupOrchestrator {
@@ -287,11 +270,11 @@ impl CleanupOrchestrator {
         Self { backends }
     }
 
-    /// Spawn the cleanup work on a background OS thread and stream
+    /// Spawn the cleanup work on the shared runtime and stream
     /// [`OrchestratorEvent`] messages to `tx` in arrival order.
     pub fn run_all(&self, tx: async_channel::Sender<OrchestratorEvent>) {
         let backends = self.backends.clone();
-        spawn_background(move || async move {
+        spawn_background(async move {
             let any_needs_root = backends.iter().any(|b| b.needs_root());
 
             let shell: Option<Arc<tokio::sync::Mutex<PrivilegedShell>>> = if any_needs_root {

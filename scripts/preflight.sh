@@ -46,10 +46,14 @@ echo "--- Step 4: Test execution (cargo test) ---"
 cargo test
 
 echo "--- Step 5: Validate desktop entry file ---"
-if command -v desktop-file-validate &>/dev/null; then
-    desktop-file-validate data/io.github.up.desktop
+if command -v desktop-file-validate &>/dev/null && command -v msgfmt &>/dev/null; then
+    desktop_dir=$(mktemp -d)
+    msgfmt --desktop --template=data/io.github.up.desktop.in -d po \
+        -o "$desktop_dir/io.github.up.desktop"
+    desktop-file-validate "$desktop_dir/io.github.up.desktop"
+    rm -r "$desktop_dir"
 else
-    echo "Notice: desktop-file-validate not found, skipping desktop entry validation."
+    echo "Notice: desktop-file-validate or msgfmt not found, skipping desktop entry validation."
 fi
 
 echo "--- Step 6: Validate AppStream metainfo file ---"

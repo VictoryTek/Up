@@ -1,6 +1,7 @@
 pub mod flatpak;
 pub mod fwupd;
 pub mod homebrew;
+mod names;
 pub mod nix;
 pub mod os_package_manager;
 
@@ -24,18 +25,6 @@ pub enum BackendError {
     /// The command was spawned but exited with a non-zero status code.
     #[error("Command failed (exit {code}): {message}")]
     Exit { code: i32, message: String },
-    /// Output from the command could not be parsed.
-    #[error("Failed to parse command output: {0}")]
-    #[allow(dead_code)]
-    Parse(String),
-    /// A network operation failed.
-    #[error("Network error: {0}")]
-    #[allow(dead_code)]
-    Network(String),
-    /// The update was cancelled by the user.
-    #[error("Update cancelled by user")]
-    #[allow(dead_code)]
-    Cancelled,
 }
 
 impl BackendError {
@@ -88,6 +77,23 @@ pub enum BackendKind {
     Plugin(String),
 }
 
+impl BackendKind {
+    /// The identifier a plugin descriptor would use for this backend.
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Apt => "apt",
+            Self::Dnf => "dnf",
+            Self::Pacman => "pacman",
+            Self::Zypper => "zypper",
+            Self::Flatpak => "flatpak",
+            Self::Homebrew => "homebrew",
+            Self::Nix => "nix",
+            Self::Fwupd => "fwupd",
+            Self::Plugin(id) => id,
+        }
+    }
+}
+
 impl fmt::Display for BackendKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -124,7 +130,6 @@ pub enum UpdateResult {
         staged_count: usize,
     },
     Error(BackendError),
-    #[allow(dead_code)]
     Skipped(String),
     /// The update was cancelled by the user before or during execution.
     Cancelled,
@@ -195,7 +200,6 @@ pub trait Backend: Send + Sync {
 
     /// Whether this backend supports a cleanup / maintenance operation.
     /// Default: false. Override to true in backends that implement run_cleanup.
-    #[allow(dead_code)]
     fn supports_cleanup(&self) -> bool {
         false
     }
@@ -204,7 +208,6 @@ pub trait Backend: Send + Sync {
     /// through `runner`. Returns UpdateResult where `updated_count` is the number
     /// of packages removed (0 = already clean).
     /// Default: no-op, returns Success { updated_count: 0 }.
-    #[allow(dead_code)]
     fn run_cleanup<'a>(
         &'a self,
         runner: &'a dyn CommandExecutor,
@@ -299,21 +302,7 @@ pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
             continue;
         }
         // Skip plugins that duplicate a built-in backend
-        let plugin_id = descriptor.id.clone();
-        let is_builtin = backends.iter().any(|b| {
-            let kind = b.kind();
-            matches!(
-                (&kind, plugin_id.as_str()),
-                (BackendKind::Apt, "apt")
-                    | (BackendKind::Dnf, "dnf")
-                    | (BackendKind::Pacman, "pacman")
-                    | (BackendKind::Zypper, "zypper")
-                    | (BackendKind::Flatpak, "flatpak")
-                    | (BackendKind::Homebrew, "homebrew")
-                    | (BackendKind::Nix, "nix")
-                    | (BackendKind::Fwupd, "fwupd")
-            )
-        });
+        let is_builtin = backends.iter().any(|b| b.kind().id() == descriptor.id);
         if is_builtin {
             continue;
         }
@@ -332,7 +321,21 @@ pub fn detect_backends(disabled_plugins: &[String]) -> Vec<Arc<dyn Backend>> {
 
 #[cfg(test)]
 mod tests {
-    use super::BackendError;
+    use super::{BackendError, BackendKind};
+
+    #[test]
+    fn kind_id_matches_plugin_descriptor_ids() {
+        use BackendKind::*;
+        let ids: Vec<String> = [Apt, Dnf, Pacman, Zypper, Flatpak, Homebrew, Nix, Fwupd]
+            .iter()
+            .map(|k| k.id().to_string())
+            .collect();
+        assert_eq!(
+            ids,
+            ["apt", "dnf", "pacman", "zypper", "flatpak", "homebrew", "nix", "fwupd"]
+        );
+        assert_eq!(Plugin("apk".into()).id(), "apk");
+    }
 
     #[test]
     fn from_string_classifies_on_first_line_only() {
