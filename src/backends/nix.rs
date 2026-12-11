@@ -2,6 +2,8 @@ use crate::backends::names::is_valid_package_name;
 use crate::backends::{Backend, BackendError, BackendKind, UpdateResult};
 use crate::executor::CommandExecutor;
 use std::future::Future;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
 pub fn is_available() -> bool {
@@ -269,20 +271,77 @@ fn is_kernel_name(name: &str) -> bool {
         && rc.is_none_or(|rc| !rc.is_empty() && rc.chars().all(|c| c.is_ascii_digit()))
 }
 
+/// Copy the files git tracks in `source` into the existing directory `dest`:
+/// what `git+file://<source>` would read, without untracked files such as
+/// `secrets/`.
+///
+/// `/etc/nixos` belongs to root, and Nix refuses to open another user's
+/// repository, so the recheck evaluates this copy instead.
+async fn snapshot_tracked_files(
+    runner: &dyn CommandExecutor,
+    source: &Path,
+    dest: &Path,
+) -> Result<(), String> {
+    let source_str = source.to_string_lossy();
+    let safe_directory = format!("safe.directory={source_str}");
+    let listing = runner
+        .probe(
+            "git",
+            &["-c", &safe_directory, "-C", &source_str, "ls-files", "-z"],
+            &[],
+        )
+        .await;
+    if !listing.ok() {
+        return Err(listing.stderr.trim().to_string());
+    }
+
+    for name in listing.stdout.split('\0').filter(|n| !n.is_empty()) {
+        let target = dest.join(name);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        match std::fs::copy(source.join(name), &target) {
+            Ok(_) => {}
+            // Tracked but deleted from the working tree.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("Failed to copy {name}: {e}")),
+        }
+    }
+    Ok(())
+}
+
+/// A new directory only this user can read, removed on drop.
+struct PrivateTempDir(PathBuf);
+
+impl PrivateTempDir {
+    fn create() -> std::io::Result<Self> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path =
+            std::env::temp_dir().join(format!("up-vexos-recheck-{}-{nanos}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&path)?;
+        Ok(Self(path))
+    }
+}
+
+impl Drop for PrivateTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 /// True when updating the flake inputs would no longer need a local kernel
 /// build, i.e. `vexos-update` would stop reporting a cache miss.
 ///
-/// Runs unprivileged and leaves `/etc/nixos` untouched: the updated lock goes
-/// to Up's cache directory and the system closure is only dry-built.
+/// Runs unprivileged and leaves `/etc/nixos` untouched: a temporary copy has
+/// its inputs updated and its system closure dry-built.
 pub(crate) async fn vexos_cache_ready(runner: &dyn CommandExecutor) -> Result<bool, String> {
-    // `git+file`, as vexos-update uses: only tracked files reach the Nix store.
-    const FLAKE: &str = "git+file:///etc/nixos";
-
     let variant = resolve_nixos_flake_attr()?;
-    let cache_dir = crate::config::cache_dir();
-    std::fs::create_dir_all(&cache_dir).map_err(|e| e.to_string())?;
-    let lock = cache_dir.join("vexos-recheck.lock");
-    let lock_arg = lock.to_string_lossy();
+    let snapshot = PrivateTempDir::create().map_err(|e| e.to_string())?;
+    snapshot_tracked_files(runner, Path::new("/etc/nixos"), &snapshot.0).await?;
+    let flake = format!("path:{}", snapshot.0.display());
 
     let update = runner
         .probe(
@@ -296,9 +355,7 @@ pub(crate) async fn vexos_cache_ready(runner: &dyn CommandExecutor) -> Result<bo
                 "flake",
                 "update",
                 "--flake",
-                FLAKE,
-                "--output-lock-file",
-                &lock_arg,
+                &flake,
             ],
             &[],
         )
@@ -307,7 +364,7 @@ pub(crate) async fn vexos_cache_ready(runner: &dyn CommandExecutor) -> Result<bo
         return Err(update.stderr.trim().to_string());
     }
 
-    let target = format!("{FLAKE}#nixosConfigurations.\"{variant}\".config.system.build.toplevel");
+    let target = format!("{flake}#nixosConfigurations.\"{variant}\".config.system.build.toplevel");
     let build = runner
         .probe(
             "nix",
@@ -317,14 +374,10 @@ pub(crate) async fn vexos_cache_ready(runner: &dyn CommandExecutor) -> Result<bo
                 "build",
                 "--dry-run",
                 &target,
-                "--reference-lock-file",
-                &lock_arg,
-                "--no-write-lock-file",
             ],
             &[],
         )
         .await;
-    let _ = std::fs::remove_file(&lock);
     if !build.ok() {
         return Err(build.stderr.trim().to_string());
     }
@@ -1067,7 +1120,7 @@ mod tests {
     use super::{
         count_determinate_upgraded, diff_lock_nodes, extract_cache_block_message, heavy_builds,
         is_determinate_nix, is_nixos, parse_configuration_names, parse_nix_build_items,
-        upgrade_available_in_output, validate_flake_attr, NixBackend,
+        snapshot_tracked_files, upgrade_available_in_output, validate_flake_attr, NixBackend,
     };
     use crate::backends::{Backend, UpdateResult};
     use crate::executor::test_utils::MockExecutor;
@@ -1103,6 +1156,35 @@ mod tests {
             \x20 /nix/store/ghi-linux-7.1.5\n";
         assert!(heavy_builds(output).is_empty());
         assert!(heavy_builds("").is_empty());
+    }
+
+    #[tokio::test]
+    async fn snapshot_copies_only_git_tracked_files() {
+        let root = std::env::temp_dir().join(format!("up-snapshot-test-{}", std::process::id()));
+        let (source, dest) = (root.join("source"), root.join("dest"));
+        std::fs::create_dir_all(source.join("modules")).unwrap();
+        std::fs::create_dir_all(source.join("secrets")).unwrap();
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(source.join("flake.nix"), "flake").unwrap();
+        std::fs::write(source.join("modules/a.nix"), "module").unwrap();
+        std::fs::write(source.join("secrets/key"), "secret").unwrap();
+        // git also lists tracked files that were deleted from the working tree.
+        let runner = MockExecutor::with_output("flake.nix\0modules/a.nix\0deleted.nix\0");
+
+        snapshot_tracked_files(&runner, &source, &dest)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(dest.join("flake.nix")).unwrap(),
+            "flake"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dest.join("modules/a.nix")).unwrap(),
+            "module"
+        );
+        assert!(!dest.join("secrets").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

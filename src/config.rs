@@ -38,17 +38,6 @@ impl Default for AppConfig {
     }
 }
 
-/// Returns `$XDG_CACHE_HOME/up` (fallback: `$HOME/.cache/up`).
-pub fn cache_dir() -> PathBuf {
-    std::env::var("XDG_CACHE_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
-                .join(".cache")
-        })
-        .join("up")
-}
-
 /// Returns the path to the config JSON file, honoring XDG_CONFIG_HOME.
 pub fn config_path() -> PathBuf {
     let base = std::env::var("XDG_CONFIG_HOME")

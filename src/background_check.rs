@@ -54,9 +54,15 @@ pub fn run_check() {
 
 // ── Stamp file ────────────────────────────────────────────────────────────────
 
-/// Returns `$XDG_CACHE_HOME/up/last-check-count`.
+/// Returns `$XDG_CACHE_HOME/up/last-check-count` (fallback: `$HOME/.cache/up/…`).
 fn stamp_file_path() -> PathBuf {
-    crate::config::cache_dir().join("last-check-count")
+    let base = std::env::var("XDG_CACHE_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| {
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string()))
+                .join(".cache")
+        });
+    base.join("up").join("last-check-count")
 }
 
 /// Returns `Some(n)` if a valid stamp exists, `None` otherwise.
