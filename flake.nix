@@ -1,5 +1,5 @@
 {
-  description = "Up — a modern Linux system update & upgrade app";
+  description = "Up — a modern Linux system update app";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
@@ -85,16 +85,10 @@
             install -Dm644 data/icons/hicolor/256x256/apps/io.github.up.png \
               $out/share/icons/hicolor/256x256/apps/io.github.up.png
             gtk4-update-icon-cache -qtf $out/share/icons/hicolor
-
-            # Plugin backend descriptors
-            install -Dm644 data/backends.d/apk.yaml \
-              $out/share/up/backends.d/apk.yaml
-            install -Dm644 data/backends.d/xbps.yaml \
-              $out/share/up/backends.d/xbps.yaml
           '';
 
           meta = with pkgs.lib; {
-            description = "A modern Linux system update & upgrade app";
+            description = "A modern Linux system update app";
             homepage = "https://github.com/user/up";
             license = licenses.gpl3Plus;
             platforms = platforms.linux;

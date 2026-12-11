@@ -57,12 +57,7 @@ impl ProgressTracker {
         let raw = match self.kind {
             BackendKind::Nix => self.observe_nix(line),
             BackendKind::Flatpak => self.observe_flatpak(line),
-            BackendKind::Apt => self.observe_apt(line),
-            BackendKind::Dnf => Self::observe_dnf(line),
-            BackendKind::Pacman | BackendKind::Zypper => Self::observe_bracketed(line),
-            BackendKind::Homebrew => self.observe_homebrew(line),
             BackendKind::Fwupd => self.observe_fwupd(line),
-            BackendKind::Plugin(_) => Self::observe_plugin(line),
         }?;
         self.report(raw)
     }
@@ -143,69 +138,6 @@ impl ProgressTracker {
         None
     }
 
-    // ── APT ──────────────────────────────────────────────────────────────
-
-    /// APT states its total up front — `2 upgraded, 1 newly installed, 0 to
-    /// remove and 0 not upgraded.` — and then touches each package twice:
-    /// once to unpack it and once to configure it.  Both halves are counted,
-    /// so the bar advances across the whole install phase.
-    fn observe_apt(&mut self, line: &str) -> Option<f64> {
-        let trimmed = line.trim();
-
-        if let Some(packages) = parse_apt_plan_count(trimmed) {
-            self.total = Some(packages * 2);
-            return None;
-        }
-
-        for prefix in ["Unpacking ", "Setting up "] {
-            if let Some(rest) = trimmed.strip_prefix(prefix) {
-                let name = rest.split_whitespace().next()?;
-                return self.tick(format!("{prefix}{name}"));
-            }
-        }
-        None
-    }
-
-    // ── DNF ──────────────────────────────────────────────────────────────
-
-    /// DNF transaction lines end with a counter:
-    /// `  Upgrading        : htop-3.2.2-1.fc40.x86_64      12/345`
-    fn observe_dnf(line: &str) -> Option<f64> {
-        let last = line.trim_end().rsplit(char::is_whitespace).next()?;
-        let (n, m) = split_ratio(last)?;
-        ratio_fraction(n, m)
-    }
-
-    // ── Pacman / Zypper ──────────────────────────────────────────────────
-
-    /// Both prefix each transaction item with a bracketed counter:
-    /// `( 3/42) upgrading htop` (pacman), `(3/42) Installing: htop` (zypper).
-    fn observe_bracketed(line: &str) -> Option<f64> {
-        let inner = line.trim_start().strip_prefix('(')?;
-        let inner = inner.split(')').next()?;
-        let (n, m) = split_ratio(inner.trim())?;
-        ratio_fraction(n, m)
-    }
-
-    // ── Homebrew ─────────────────────────────────────────────────────────
-
-    /// `==> Upgrading 7 outdated packages` announces the total, then each
-    /// formula gets its own `==> Upgrading <name>` line.
-    fn observe_homebrew(&mut self, line: &str) -> Option<f64> {
-        let rest = line.trim().strip_prefix("==> Upgrading ")?;
-
-        if let Some(count) = rest
-            .strip_suffix(" outdated packages")
-            .or_else(|| rest.strip_suffix(" outdated package"))
-            .and_then(|n| n.trim().parse::<usize>().ok())
-        {
-            self.total = Some(count);
-            return None;
-        }
-
-        self.tick(rest.to_string())
-    }
-
     // ── Fwupd ────────────────────────────────────────────────────────────
 
     /// `fwupdmgr update` reports `Updating <device>...` per device and
@@ -228,15 +160,6 @@ impl ProgressTracker {
             return Some(self.done as f64 / total as f64);
         }
         None
-    }
-
-    // ── Plugins ──────────────────────────────────────────────────────────
-
-    /// Plugin backends opt in by printing `up:progress:<0-100>`.
-    fn observe_plugin(line: &str) -> Option<f64> {
-        let value = line.trim().strip_prefix("up:progress:")?;
-        let percent: f64 = value.trim().parse().ok()?;
-        Some((percent / 100.0).clamp(0.0, 1.0))
     }
 }
 
@@ -294,19 +217,6 @@ fn nix_store_path_of(line: &str) -> Option<String> {
         return None;
     }
     Some(path.to_string())
-}
-
-/// Extracts the package count from APT's plan summary, e.g.
-/// `2 upgraded, 1 newly installed, 0 to remove and 3 not upgraded.` -> 3.
-fn parse_apt_plan_count(line: &str) -> Option<usize> {
-    if !line.contains(" upgraded, ") || !line.contains(" newly installed") {
-        return None;
-    }
-    let mut fields = line.split_whitespace();
-    let upgraded: usize = fields.next()?.parse().ok()?;
-    // "<n> upgraded, <m> newly installed, ..."
-    let newly: usize = fields.nth(1)?.parse().ok()?;
-    Some(upgraded + newly)
 }
 
 /// `true` for a flatpak transaction-table row such as `  1. org.gnome.Boxes ...`.
@@ -445,74 +355,6 @@ mod tests {
     }
 
     #[test]
-    fn apt_plan_then_unpack_and_configure() {
-        let mut t = ProgressTracker::new(BackendKind::Apt);
-        assert_eq!(t.observe("Reading package lists..."), None);
-        assert_eq!(
-            t.observe("2 upgraded, 0 newly installed, 0 to remove and 0 not upgraded."),
-            None
-        );
-        // Two packages, unpacked then configured: four ticks in total.
-        assert_eq!(
-            t.observe("Unpacking htop (3.2.2-1) over (3.2.1-1) ..."),
-            Some(0.25)
-        );
-        assert_eq!(
-            t.observe("Unpacking jq (1.7-1) over (1.6-1) ..."),
-            Some(0.5)
-        );
-        assert_eq!(t.observe("Setting up htop (3.2.2-1) ..."), Some(0.75));
-        assert_eq!(t.observe("Setting up jq (1.7-1) ..."), Some(1.0));
-    }
-
-    #[test]
-    fn apt_plan_counts_new_packages_too() {
-        assert_eq!(
-            parse_apt_plan_count("2 upgraded, 1 newly installed, 0 to remove and 3 not upgraded."),
-            Some(3)
-        );
-        assert_eq!(
-            parse_apt_plan_count("Get:1 http://deb.debian.org htop"),
-            None
-        );
-    }
-
-    #[test]
-    fn dnf_trailing_counter() {
-        assert_eq!(
-            drive(
-                BackendKind::Dnf,
-                &["  Upgrading        : htop-3.2.2-1.fc40.x86_64      1/4"]
-            ),
-            Some(0.25)
-        );
-        assert_eq!(drive(BackendKind::Dnf, &["Running transaction"]), None);
-    }
-
-    #[test]
-    fn pacman_and_zypper_bracketed_counter() {
-        assert_eq!(
-            drive(BackendKind::Pacman, &["( 1/4) upgrading htop"]),
-            Some(0.25)
-        );
-        assert_eq!(
-            drive(
-                BackendKind::Zypper,
-                &["(3/4) Installing: htop-3.2.2-1.x86_64"]
-            ),
-            Some(0.75)
-        );
-    }
-
-    #[test]
-    fn homebrew_plan_then_formulae() {
-        let mut t = ProgressTracker::new(BackendKind::Homebrew);
-        assert_eq!(t.observe("==> Upgrading 2 outdated packages"), None);
-        assert_eq!(t.observe("==> Upgrading htop 3.2.1 -> 3.2.2"), Some(0.5));
-        assert_eq!(t.observe("==> Upgrading jq 1.6 -> 1.7"), Some(1.0));
-    }
-
-    #[test]
     fn fwupd_counts_devices() {
         let mut t = ProgressTracker::new(BackendKind::Fwupd);
         assert_eq!(t.observe("Updating System Firmware\u{2026}"), None);
@@ -521,27 +363,12 @@ mod tests {
     }
 
     #[test]
-    fn plugin_protocol_line() {
-        assert_eq!(
-            drive(BackendKind::Plugin("demo".into()), &["up:progress:42"]),
-            Some(0.42)
-        );
-        assert_eq!(
-            drive(
-                BackendKind::Plugin("demo".into()),
-                &["installing something"]
-            ),
-            None
-        );
-    }
-
-    #[test]
     fn fraction_never_moves_backwards() {
-        let mut t = ProgressTracker::new(BackendKind::Dnf);
-        assert_eq!(t.observe("  Upgrading : a   3/4"), Some(0.75));
-        // A later, smaller counter (e.g. the Verifying pass restarting at 1/4)
+        let mut t = ProgressTracker::new(BackendKind::Flatpak);
+        assert_eq!(t.observe("Updating 3/4"), Some(0.75));
+        // A later, smaller counter (e.g. a second scope restarting at 1/4)
         // must not rewind the bar.
-        assert_eq!(t.observe("  Verifying : b   1/4"), None);
+        assert_eq!(t.observe("Updating 1/4"), None);
     }
 
     #[test]

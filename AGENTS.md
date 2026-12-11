@@ -1,5 +1,5 @@
 # AGENTS.md
-**Up** — GTK4 Desktop Application (Linux system update & upgrade manager). Languages: Rust. Frameworks: GTK4 (`gtk4` crate), libadwaita (`libadwaita` crate), Tokio (async runtime). Package manager(s): Cargo.
+**Up** — GTK4 Desktop Application (system update manager for VexOS/NixOS). Languages: Rust. Frameworks: GTK4 (`gtk4` crate), libadwaita (`libadwaita` crate), Tokio (async runtime). Package manager(s): Cargo.
 
 ## Commands
 
@@ -19,15 +19,12 @@ Fast verify (also run by the Stop hook): `nix develop -c bash -c 'cargo build &&
 
 - Key directories:
   - `src/` — main application source (GTK4 UI, async orchestrator, backend dispatcher)
-  - `src/backends/` — pluggable package-manager backend implementations
+  - `src/backends/` — update backends (Nix, Flatpak, fwupd)
   - `src/ui/` — GTK4 / libadwaita UI widgets and windows
-  - `src/plugins/` — runtime plugin system for external backend extensions
-  - `src/upgrade/` — distribution upgrade flow
   - `data/` — desktop entry, AppStream metainfo, polkit policy, systemd units, GResource manifest, CSS
   - `scripts/` — developer tooling (`preflight.sh`, `run-dev.sh`)
   - `po/` — gettext localisation sources
-  - `examples/plugins/` — example plugin implementations
-- Architecture: Async GTK4 desktop app; pluggable backend system for package managers; privileged commands run through a long-lived `pkexec` shell; Tokio multi-thread runtime bridged to the GTK main loop via `async-channel`
+- Architecture: Async GTK4 desktop app; one backend per update source (Nix, Flatpak, fwupd); privileged commands run through a long-lived `pkexec` shell; Tokio multi-thread runtime bridged to the GTK main loop via `async-channel`
 - Constraints:
   - CI: GitLab CI, Docker-based (Ubuntu 24.04 image defined in `.gitlab-ci.yml`), mirrored by GitHub Actions (`.github/workflows/ci.yml`)
   - OS requirements: Linux-only — requires GTK4 (`libgtk-4-dev`), libadwaita (`libadwaita-1-dev`), and related system libraries; will not compile on macOS or Windows

@@ -2,8 +2,6 @@ use crate::backends::{Backend, BackendKind, UpdateResult};
 use crate::ui::cache_recheck::CacheRecheck;
 use crate::ui::log_panel::LogPanel;
 use crate::ui::update_row::UpdateRow;
-use crate::ui::upgrade_page::UpgradePage;
-use crate::upgrade;
 use adw::prelude::*;
 use gettextrs::{gettext, ngettext};
 use gtk::gio;
@@ -34,8 +32,6 @@ impl UpWindow {
             .build();
         window.add_css_class("up-window");
 
-        let view_stack = adw::ViewStack::new();
-
         // --- Update Page ---
         let (
             update_page,
@@ -45,71 +41,20 @@ impl UpWindow {
             update_in_progress,
             run_cleanup,
         ) = Self::build_update_page();
-        view_stack.add_titled_with_icon(
-            &update_page,
-            Some("update"),
-            &gettext("Update"),
-            "software-update-available-symbolic",
-        );
 
-        // --- Upgrade Page ---
-        let (upgrade_widget, upgrade_init_tx) = UpgradePage::build();
-        let upgrade_stack_page = view_stack.add_titled_with_icon(
-            &upgrade_widget,
-            Some("upgrade"),
-            &gettext("Upgrade"),
-            "software-update-urgent-symbolic",
-        );
-
-        // ViewSwitcher lives in the header bar center slot, but is only mounted
-        // on distros that support Upgrade; otherwise the Update page stands alone.
-        let view_switcher = adw::ViewSwitcher::builder()
-            .stack(&view_stack)
-            .policy(adw::ViewSwitcherPolicy::Wide)
-            .build();
         let header = adw::HeaderBar::new();
 
-        // Spawn single distro detection, fanning out to update-page sysinfo and upgrade page.
         {
-            let (detect_tx, detect_rx) = async_channel::bounded::<(
-                upgrade::DistroInfo,
-                Option<(upgrade::NixOsConfigType, String)>,
-            )>(1);
+            let (detect_tx, detect_rx) = async_channel::bounded::<crate::distro::DistroInfo>(1);
 
             crate::runtime::spawn_background(async move {
-                let info = upgrade::detect_distro();
-                let nixos_extra = if info.id == "nixos" {
-                    let config_type = upgrade::detect_nixos_config_type();
-                    let raw_hostname = upgrade::detect_hostname();
-                    Some((config_type, raw_hostname))
-                } else {
-                    None
-                };
-                let _ = detect_tx.send((info, nixos_extra)).await;
+                let _ = detect_tx.send(crate::distro::detect_distro()).await;
             });
 
-            let header = header.clone();
             glib::spawn_future_local(async move {
-                if let Ok((info, nixos_extra)) = detect_rx.recv().await {
-                    // 1. Populate update-page system info rows
+                if let Ok(info) = detect_rx.recv().await {
                     sysinfo_distro_row.set_subtitle(&info.name);
                     sysinfo_version_row.set_subtitle(&info.version);
-
-                    // 2. Gate the tab switcher and Upgrade page — hidden for
-                    //    unsupported distros, leaving only the Update page.
-                    if !info.upgrade_supported {
-                        upgrade_stack_page.set_visible(false);
-                    }
-
-                    // 3. Show the switcher and forward to the upgrade page
-                    if info.upgrade_supported {
-                        header.set_title_widget(Some(&view_switcher));
-                        let init = upgrade::UpgradePageInit {
-                            distro: info,
-                            nixos_extra,
-                        };
-                        let _ = upgrade_init_tx.send(init).await;
-                    }
                 }
             });
         }
@@ -148,7 +93,7 @@ impl UpWindow {
 
         let main_box = gtk::Box::new(gtk::Orientation::Vertical, 0);
         main_box.append(&header);
-        main_box.append(&view_stack);
+        main_box.append(&update_page);
 
         window.set_content(Some(&main_box));
 
@@ -976,8 +921,7 @@ impl UpWindow {
             let (detect_tx, detect_rx) = async_channel::unbounded::<Vec<Arc<dyn Backend>>>();
 
             crate::runtime::spawn_background(async move {
-                let disabled = crate::config::load_config().disabled_plugins;
-                let backends = crate::backends::detect_backends(&disabled);
+                let backends = crate::backends::detect_backends();
                 let _ = detect_tx.send(backends).await;
             });
 
@@ -1237,12 +1181,6 @@ fn spawn_cleanup(
                         ));
                         has_error = true;
                     }
-                    UpdateResult::Skipped(msg) => {
-                        log_panel.append_line(&format!(
-                            "[{kind}] {}",
-                            gettext("Skipped: {}").replace("{}", msg)
-                        ));
-                    }
                     UpdateResult::Cancelled => {
                         log_panel.append_line(&format!("[{kind}] {}", gettext("Cancelled")));
                     }
@@ -1340,7 +1278,6 @@ fn apply_backend_finished(
                     row.set_status_error(&msg.to_string(), &log_panel.backend_tail(kind, 200));
                     outcome.is_error = true;
                 }
-                UpdateResult::Skipped(msg) => row.set_status_skipped(msg),
                 UpdateResult::Cancelled => row.set_status_skipped(&gettext("Cancelled")),
                 UpdateResult::CacheMiss => {
                     row.set_status_skipped(&gettext(
@@ -1504,9 +1441,6 @@ fn spawn_cache_bypass(
                                     &log_panel.backend_tail(&kind, 200),
                                 );
                                 status_label.set_label(&gettext("Update failed."));
-                            }
-                            UpdateResult::Skipped(msg) => {
-                                row.set_status_skipped(msg);
                             }
                             UpdateResult::Cancelled => {
                                 row.set_status_skipped(&gettext("Cancelled"));

@@ -1,7 +1,7 @@
 // src/disk.rs
 //
 // Disk-space utilities: detect available space, format byte counts,
-// and parse per-backend dry-run output to estimate update sizes.
+// and parse per-backend output to estimate update sizes.
 
 /// Detect available disk space on the root filesystem in bytes.
 ///
@@ -76,101 +76,6 @@ pub(crate) fn parse_size_value(n: f64, unit: &str) -> u64 {
         "g" | "gb" | "gib" => (n * 1_073_741_824.0) as u64,
         _ => n as u64,
     }
-}
-
-/// Parse `apt-get -s upgrade` stdout to find the estimated required disk space.
-///
-/// Looks for the line starting with `"After this operation,"` and containing
-/// `"disk space"`.  Returns `None` when space will be freed (not consumed) or
-/// the line cannot be parsed.
-pub fn parse_apt_size(output: &str) -> Option<u64> {
-    for line in output.lines() {
-        let t = line.trim();
-        if t.starts_with("After this operation,") && t.contains("disk space") {
-            // "After this operation, 234 MB of additional disk space will be used."
-            // "After this operation, 234 kB disk space will be freed."
-            if t.contains("freed") {
-                return None;
-            }
-            let parts: Vec<&str> = t.split_whitespace().collect();
-            // Tokens: ["After","this","operation,","234","MB","of",...]
-            //                                        ^3    ^4
-            if parts.len() >= 5 {
-                if let Ok(n) = parts[3].parse::<f64>() {
-                    return Some(parse_size_value(n, parts[4]));
-                }
-            }
-        }
-    }
-    None
-}
-
-/// Parse `dnf upgrade --assumeno` combined stdout+stderr to estimate disk usage.
-///
-/// Checks lines in priority order:
-/// 1. `"Disk usage after transaction:"` (DNF5)
-/// 2. `"Total installed size:"` (DNF4)
-/// 3. `"Total download size:"` (fallback)
-pub fn parse_dnf_size(output: &str) -> Option<u64> {
-    let mut download_fallback: Option<u64> = None;
-    for line in output.lines() {
-        let t = line.trim();
-        if t.starts_with("Disk usage after transaction:") || t.starts_with("Total installed size:")
-        {
-            if let Some(v) = parse_dnf_size_line(t) {
-                return Some(v);
-            }
-        }
-        if t.starts_with("Total download size:") && download_fallback.is_none() {
-            download_fallback = parse_dnf_size_line(t);
-        }
-    }
-    download_fallback
-}
-
-fn parse_dnf_size_line(line: &str) -> Option<u64> {
-    // "Total download size: 52 M"          → after colon: "52 M"
-    // "Disk usage after transaction: +141 M" → after colon: "+141 M"
-    let after_colon = line.split_once(':')?.1.trim();
-    let tokens: Vec<&str> = after_colon.split_whitespace().collect();
-    if tokens.len() >= 2 {
-        let num_str = tokens[0].trim_start_matches('+').trim_start_matches('-');
-        if let Ok(n) = num_str.parse::<f64>() {
-            return Some(parse_size_value(n, tokens[1]));
-        }
-    }
-    None
-}
-
-/// Parse `zypper update --dry-run` stdout to estimate required disk space.
-///
-/// Looks for `"After the operation,"` lines.  Returns `None` if space is freed
-/// or the line cannot be parsed.
-pub fn parse_zypper_size(output: &str) -> Option<u64> {
-    for line in output.lines() {
-        let t = line.trim();
-        if t.starts_with("After the operation,") {
-            if t.contains("freed") {
-                return None;
-            }
-            let parts: Vec<&str> = t.split_whitespace().collect();
-            // "After the operation, additional 141 MiB will be used."
-            //  0     1   2          3          4   5   …
-            // "After the operation, 141 MiB will be used."
-            //  0     1   2          3   4   …
-            let (num_idx, unit_idx) = if parts.get(3) == Some(&"additional") {
-                (4, 5)
-            } else {
-                (3, 4)
-            };
-            if let (Some(&num_str), Some(&unit)) = (parts.get(num_idx), parts.get(unit_idx)) {
-                if let Ok(n) = num_str.parse::<f64>() {
-                    return Some(parse_size_value(n, unit));
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Parse `flatpak remote-ls --updates --columns=download-size` output.
@@ -264,65 +169,6 @@ mod tests {
         assert_eq!(parse_size_value(1.0, "MiB"), 1_048_576);
         assert_eq!(parse_size_value(1.0, "GB"), 1_073_741_824);
         assert_eq!(parse_size_value(1.0, "M"), 1_048_576);
-    }
-
-    #[test]
-    fn test_parse_apt_size_used() {
-        let output = "Reading package lists...\n\
-            The following packages will be upgraded:\n  htop\n\
-            After this operation, 52 MB of additional disk space will be used.\n";
-        assert_eq!(parse_apt_size(output), Some(52 * 1_048_576));
-    }
-
-    #[test]
-    fn test_parse_apt_size_freed_returns_none() {
-        let output = "After this operation, 12 kB disk space will be freed.\n";
-        assert_eq!(parse_apt_size(output), None);
-    }
-
-    #[test]
-    fn test_parse_apt_size_missing() {
-        let output = "0 upgraded, 0 newly installed, 0 to remove and 0 not upgraded.\n";
-        assert_eq!(parse_apt_size(output), None);
-    }
-
-    #[test]
-    fn test_parse_dnf_size_installed() {
-        let output = "Last metadata expiration check: ...\n\
-            Total installed size: 123 M\n\
-            Total download size: 52 M\n";
-        assert_eq!(parse_dnf_size(output), Some(123 * 1_048_576));
-    }
-
-    #[test]
-    fn test_parse_dnf_size_dnf5_disk_usage() {
-        let output = "Disk usage after transaction: +141 M\n";
-        assert_eq!(parse_dnf_size(output), Some(141 * 1_048_576));
-    }
-
-    #[test]
-    fn test_parse_dnf_size_download_fallback() {
-        let output = "Total download size: 52 M\n";
-        assert_eq!(parse_dnf_size(output), Some(52 * 1_048_576));
-    }
-
-    #[test]
-    fn test_parse_zypper_size_used() {
-        let output = "Some zypper output...\n\
-            After the operation, additional 141 MiB will be used.\n";
-        assert_eq!(parse_zypper_size(output), Some(141 * 1_048_576));
-    }
-
-    #[test]
-    fn test_parse_zypper_size_no_additional() {
-        let output = "After the operation, 78 MiB will be used.\n";
-        assert_eq!(parse_zypper_size(output), Some(78 * 1_048_576));
-    }
-
-    #[test]
-    fn test_parse_zypper_size_freed_returns_none() {
-        let output = "After the operation, 12 MiB will be freed.\n";
-        assert_eq!(parse_zypper_size(output), None);
     }
 
     #[test]

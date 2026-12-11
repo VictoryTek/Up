@@ -186,7 +186,7 @@ pub(crate) fn resolve_nixos_flake_attr() -> Result<String, String> {
         ),
         1 => validate_flake_attr(&names[0]),
         _ => {
-            let hostname = crate::upgrade::detect_hostname();
+            let hostname = crate::distro::detect_hostname();
             if names.iter().any(|n| n == &hostname) {
                 validate_flake_attr(&hostname)
             } else {

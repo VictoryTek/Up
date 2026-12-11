@@ -59,13 +59,6 @@ install_data('data/io.github.up.policy',
   install_dir: join_paths(datadir, 'polkit-1', 'actions'),
 )
 
-# ── Plugin backend descriptors ────────────────────────────────────────────────
-install_data(
-  'data/backends.d/apk.yaml',
-  'data/backends.d/xbps.yaml',
-  install_dir: join_paths(datadir, 'up', 'backends.d'),
-)
-
 # ── Systemd user units ────────────────────────────────────────────────────────
 # Prefer the pkgconfig variable from the systemd dependency (accurate for
 # split-usr systems); fall back to the FHS default.

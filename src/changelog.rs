@@ -4,12 +4,11 @@ use tokio::time::{timeout, Duration};
 /// Whether [`fetch_changelog`] can return anything for this backend.
 ///
 /// Nix is supported only on flake-based NixOS, where the flake inputs give a
-/// meaningful revision delta. Plugin backends are never supported.
+/// meaningful revision delta.
 pub fn supports_changelog(kind: &BackendKind) -> bool {
     match kind {
         BackendKind::Nix => crate::backends::nix::supports_lock_changelog(),
-        BackendKind::Plugin(_) => false,
-        _ => true,
+        BackendKind::Flatpak | BackendKind::Fwupd => true,
     }
 }
 
@@ -37,7 +36,7 @@ fn truncate(s: String) -> String {
 /// from the given backend.
 ///
 /// Returns `Err(ChangelogError::NotSupported)` for backends that do not support
-/// changelog fetching (plugins, and Nix outside flake-based NixOS).
+/// changelog fetching (Nix outside flake-based NixOS).
 ///
 /// All commands are unprivileged read-only queries. Call from a background thread.
 pub async fn fetch_changelog(
@@ -45,15 +44,9 @@ pub async fn fetch_changelog(
     packages: &[String],
 ) -> Result<String, ChangelogError> {
     match kind {
-        BackendKind::Apt => fetch_apt(packages).await,
-        BackendKind::Dnf => fetch_dnf(packages).await,
-        BackendKind::Pacman => fetch_pacman(packages).await,
-        BackendKind::Zypper => fetch_zypper(packages).await,
         BackendKind::Flatpak => fetch_flatpak(packages).await,
-        BackendKind::Homebrew => fetch_homebrew(packages).await,
         BackendKind::Fwupd => fetch_fwupd().await,
         BackendKind::Nix => fetch_nix().await,
-        BackendKind::Plugin(_) => Err(ChangelogError::NotSupported),
     }
 }
 
@@ -78,49 +71,6 @@ async fn run_cmd(program: &str, args: &[&str]) -> Result<String, ChangelogError>
         return Err(ChangelogError::Exit(code, stderr));
     }
     Ok(String::from_utf8_lossy(&out.stdout).to_string())
-}
-
-/// APT: fetch package metadata for up to 20 pending packages using
-/// `apt-cache show --no-all-versions` (offline, reads local package cache).
-async fn fetch_apt(packages: &[String]) -> Result<String, ChangelogError> {
-    if packages.is_empty() {
-        return Ok("No packages pending.".to_string());
-    }
-    let pkgs: Vec<&str> = packages.iter().take(20).map(String::as_str).collect();
-    let mut args: Vec<&str> = vec!["show", "--no-all-versions"];
-    args.extend(pkgs.iter().copied());
-    let output = run_cmd("apt-cache", &args).await?;
-    Ok(truncate(output))
-}
-
-/// DNF: run `dnf updateinfo info --updates` (no per-package args needed).
-async fn fetch_dnf(_packages: &[String]) -> Result<String, ChangelogError> {
-    let output = run_cmd("dnf", &["updateinfo", "info", "--updates"]).await?;
-    Ok(truncate(output))
-}
-
-/// Pacman: show metadata for up to 10 pending packages via `pacman -Si`.
-async fn fetch_pacman(packages: &[String]) -> Result<String, ChangelogError> {
-    if packages.is_empty() {
-        return Ok("No packages pending.".to_string());
-    }
-    let pkgs: Vec<&str> = packages.iter().take(10).map(String::as_str).collect();
-    let mut args: Vec<&str> = vec!["-Si"];
-    args.extend(pkgs.iter().copied());
-    let output = run_cmd("pacman", &args).await?;
-    Ok(truncate(output))
-}
-
-/// Zypper: show package information for up to 10 pending packages.
-async fn fetch_zypper(packages: &[String]) -> Result<String, ChangelogError> {
-    if packages.is_empty() {
-        return Ok("No packages pending.".to_string());
-    }
-    let pkgs: Vec<&str> = packages.iter().take(10).map(String::as_str).collect();
-    let mut args: Vec<&str> = vec!["info"];
-    args.extend(pkgs.iter().copied());
-    let output = run_cmd("zypper", &args).await?;
-    Ok(truncate(output))
 }
 
 /// Maximum pending Flatpak refs to fetch commit logs for in one dialog.
@@ -311,18 +261,6 @@ fn age_suffix(modified: Option<i64>, now: i64) -> String {
         1 => " (1 day ago)".to_string(),
         d => format!(" ({d} days ago)"),
     }
-}
-
-/// Homebrew: show formula information for up to 5 pending packages.
-async fn fetch_homebrew(packages: &[String]) -> Result<String, ChangelogError> {
-    if packages.is_empty() {
-        return Ok("No packages pending.".to_string());
-    }
-    let pkgs: Vec<&str> = packages.iter().take(5).map(String::as_str).collect();
-    let mut args: Vec<&str> = vec!["info"];
-    args.extend(pkgs.iter().copied());
-    let output = run_cmd("brew", &args).await?;
-    Ok(truncate(output))
 }
 
 /// fwupd: run `fwupdmgr get-updates --json`, extract device names and release
