@@ -87,6 +87,17 @@ where
     }
 }
 
+/// 128 random bits as hex, for sentinels that command output cannot guess.
+fn session_token() -> Result<String, String> {
+    use std::io::Read;
+
+    let mut bytes = [0u8; 16];
+    std::fs::File::open("/dev/urandom")
+        .and_then(|mut source| source.read_exact(&mut bytes))
+        .map_err(|e| format!("Failed to read /dev/urandom: {e}"))?;
+    Ok(format!("{:032x}", u128::from_ne_bytes(bytes)))
+}
+
 // ── Persistent privileged shell ──────────────────────────────────────────
 
 /// A long-lived `pkexec sh` process that accepts commands on stdin.
@@ -129,6 +140,9 @@ fn format_duration(d: Duration) -> String {
 impl PrivilegedShell {
     /// Spawn `pkexec sh` and verify that authentication succeeded.
     pub async fn new() -> Result<Self, String> {
+        // Before spawning, so a failure here never shows a polkit prompt.
+        let session_id = session_token()?;
+
         let mut child = tokio::process::Command::new("pkexec")
             .arg("/bin/sh")
             .stdin(Stdio::piped())
@@ -140,13 +154,6 @@ impl PrivilegedShell {
         let stdin = child.stdin.take();
         let stdout = child.stdout.take().ok_or("No stdout from pkexec")?;
         let reader = BufReader::new(stdout);
-
-        let pid = std::process::id();
-        let ts = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .subsec_nanos();
-        let session_id = format!("{:x}_{:x}", pid, ts);
 
         let mut shell = Self {
             child,
@@ -567,7 +574,7 @@ impl CommandExecutor for CommandRunner {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_line_guarded, read_line_lossy, ReadOutcome};
+    use super::{read_line_guarded, read_line_lossy, session_token, ReadOutcome};
     use std::sync::Arc;
     use std::time::Duration;
     use tokio::io::{AsyncWriteExt, BufReader};
@@ -710,5 +717,14 @@ mod tests {
             Some("tail-no-newline")
         );
         assert_eq!(read_line_lossy(&mut r).await.unwrap(), None);
+    }
+
+    #[test]
+    fn session_tokens_are_random_128_bit_hex() {
+        let first = session_token().unwrap();
+        let second = session_token().unwrap();
+        assert_eq!(first.len(), 32);
+        assert!(first.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(first, second);
     }
 }
